@@ -10,7 +10,6 @@ the contract).
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
 
 import pytest
 

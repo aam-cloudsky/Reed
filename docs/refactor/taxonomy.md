@@ -69,6 +69,12 @@ Removed in Reed 3. It fed, pushed and returned the snapshot in one call; once pu
 **Event, submission, quiescence (Reed 3)**
 An *event* is what enters the queue of a session: an input admitted by `push()`, and later the result of a task. Every admitted push has a *submission number*, carried by every event it causes. The session is *quiescent* when its queue is empty and no node is running; Reed announces it through `on_state_change`. See docs/refactor/architectural_invariants.md, I-1 to I-20.
 
+**Task, firing number, overtaken result (Reed 3)**
+A *task* runs one firing of an `async def` node on the loop of the session. Every firing of a node and instance has a number; results are committed in that order. A result whose firing a newer one has cancelled is *overtaken* and dropped.
+
+**`InputPolicy`, `Session.can_push(Type)`, `Session.artifact_state(Type)` (Reed 3)**
+The policy of a type of input (latest wins, preserve all, reject while running); what a push of a type would meet now (advisory); whether an artifact is committed, current and pending.
+
 **`Session.on_change(Type, fn)`, `Session.on_state_change(fn)`, `Session.state(node)`, `Session.close()`**
 The subscription to the commits of a type, the subscription to the changes of state (nodes, drops, errors, quiescence), the record of a node, and the end of a session (Reed 3).
 

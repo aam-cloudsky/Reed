@@ -135,31 +135,32 @@ queue of events and one consumer that runs one propagation per event. Invariants
 1 to 30, 33 to 37, 39, 41 and 42 are kept, with "per `push()`" in 34 read as "per
 propagation"; 31, 32, 38 and 40 are replaced as marked above. The contract was
 written and approved before the code (thesis atlas, "Reed 3: the execution
-contract"); the column State says where each invariant is implemented and tested
-(tests/contract).
+contract"); the column State says in which stage each invariant was implemented. Each
+has a test in tests/contract, listed in tests/contract/test_state_changes_complete.py,
+which also checks this table. Release 3.0.0 implements all of them.
 
 | # | Invariant | Replaces | State |
 |---|---|---|---|
-| I-1 | Only the consumer writes the repository. | New | Stage 1 |
-| I-2 | Propagations never overlap. Each observes the state committed before it began, whatever tasks are running. | 38 | Stage 1 |
-| I-3 | Tasks never write the repository. A task reads only the inputs it was started with, and its result enters only as an event. | New | Stage 2 |
-| I-4 | `feed` and `push` never wait. `push` returns `True` once its event is admitted, `False` if it is refused; on `False` the staged values stay staged. | 32, 31 | Stage 1 (refusal when closed or full); stage 3 (by policy) |
-| I-5 | An input is merged with another only when its type is declared latest wins and the other is a push of the same type still waiting; otherwise two pushes are two events. Reed never infers that two pushes are equivalent. | 40 | Stage 1 (no merging); stage 3 (merging) |
-| I-6 | `snapshot` returns the state of a completed propagation, never a partial one. | 33, made explicit across threads | Stage 1 |
-| I-7 | Every commit, and every change of state of a node, emits an event. Notifications follow the order of the commits for each subscriber. | New | Stage 1 |
-| I-8 | Notifications are delivered by one sequential dispatcher, outside the path of propagation, in the order of the commits. No callback can block the queue; a slow callback delays only the notifications after it; an exception in a callback is recorded and does not stop the dispatcher. A callback may feed and push. | 21 extended | Stage 1 |
-| I-9 | The result of a task is validated before it is committed: a result overtaken by a newer call of the same node is dropped, and the drop is recorded. | New | Stage 2 |
-| I-10 | A def node must not block. Reed measures every firing and reports those that exceed a limit. | New | Stage 1 |
-| I-11 | The session is quiescent if and only if the queue is empty and no node is running. Quiescence says nothing about success. | New | Stage 1 (queue); stage 2 (tasks) |
-| I-12 | After closing, no task of the session is running. Cancellation is local. | New | Stage 1 (threads); stage 3 (tasks) |
-| I-13 | An `async def` node has no memory of node (`NodeContext`). | 17 and 42, for async def nodes | Stage 2 |
-| I-14 | Admission is decided atomically by `push`. `can_push` and the events of admission are advisory. | New | Stage 3 |
-| I-15 | The four dimensions (node, artifact, admission, external service) are independent. | New | Stage 4 |
-| I-16 | A refusal by a service is a value returned by its node; failure of a node is technical only. | New | Stage 2 |
-| I-17 | Reed knows no rule of the business. It exposes the conditions of execution of its graph; the application decides what to do with them. | New | Design rule |
-| I-18 | Every admitted push gets a submission number, increasing within the session; every event it causes carries that number. `push` returns only `True` or `False`. | New | Stage 1 |
-| I-19 | Each call of `feed` and `push` is atomic. The staged values are shared by all threads; Reed does not isolate the staging of one thread from that of another. | 40, made explicit across threads | Stage 1 |
-| I-20 | Under preserve all, the results of a node are committed in the order of its firings; failure, cancellation and time limit advance that order. | New | Stage 3 |
+| I-1 | Only the consumer writes the repository. | New | Implemented (stage 1) |
+| I-2 | Propagations never overlap. Each observes the state committed before it began, whatever tasks are running. | 38 | Implemented (stages 1, 2) |
+| I-3 | Tasks never write the repository. A task reads only the inputs it was started with, and its result enters only as an event. | New | Implemented (stage 2) |
+| I-4 | `feed` and `push` never wait. `push` returns `True` once its event is admitted, `False` if it is refused; on `False` the staged values stay staged. | 32, 31 | Implemented (stages 1, 3) |
+| I-5 | An input is merged with another only when its type is declared latest wins and the other is a push of the same type still waiting; otherwise two pushes are two events. Reed never infers that two pushes are equivalent. | 40 | Implemented (stage 3) |
+| I-6 | `snapshot` returns the state of a completed propagation, never a partial one. | 33, made explicit across threads | Implemented (stage 1) |
+| I-7 | Every commit, and every change of state of a node, emits an event. Notifications follow the order of the commits for each subscriber. | New | Implemented (stage 1) |
+| I-8 | Notifications are delivered by one sequential dispatcher, outside the path of propagation, in the order of the commits. No callback can block the queue; a slow callback delays only the notifications after it; an exception in a callback is recorded and does not stop the dispatcher. A callback may feed and push. | 21 extended | Implemented (stage 1) |
+| I-9 | The result of a task is validated before it is committed: a result overtaken by a newer call of the same node is dropped, and the drop is recorded. | New | Implemented (stage 2) |
+| I-10 | A def node must not block. Reed measures every firing and reports those that exceed a limit. | New | Implemented (stage 1) |
+| I-11 | The session is quiescent if and only if the queue is empty and no node is running. Quiescence says nothing about success. | New | Implemented (stages 1, 2) |
+| I-12 | After closing, no task of the session is running. Cancellation is local. | New | Implemented (stages 1, 2) |
+| I-13 | An `async def` node has no memory of node (`NodeContext`). | 17 and 42, for async def nodes | Implemented (stage 2) |
+| I-14 | Admission is decided atomically by `push`. `can_push` and the events of admission are advisory. | New | Implemented (stage 3) |
+| I-15 | The four dimensions (node, artifact, admission, external service) are independent. | New | Implemented (stage 4) |
+| I-16 | A refusal by a service is a value returned by its node; failure of a node is technical only. | New | Implemented (stage 2) |
+| I-17 | Reed knows no rule of the business. It exposes the conditions of execution of its graph; the application decides what to do with them. | New | Design rule (checked by review) |
+| I-18 | Every admitted push gets a submission number, increasing within the session; every event it causes carries that number. `push` returns only `True` or `False`. | New | Implemented (stage 1) |
+| I-19 | Each call of `feed` and `push` is atomic. The staged values are shared by all threads; Reed does not isolate the staging of one thread from that of another. | 40, made explicit across threads | Implemented (stage 1) |
+| I-20 | Under preserve all, the results of a node are committed in the order of its firings; failure, cancellation and time limit advance that order. | New | Implemented (stages 2, 3) |
 
 ### Decisions taken to implement stages 2 to 4 (provisional, for review)
 

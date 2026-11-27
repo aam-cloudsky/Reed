@@ -91,9 +91,30 @@ propagation, from any thread, and `state(node)` the record of one node.
 per-node terminal output.
 
 A node written with `def` runs on Reed's thread and must be fast: Reed
-reports a firing slower than 50 ms (`slow_firing_limit`). Version 3.0.0a1
-is the first stage of Reed 3; see `docs/refactor/architectural_invariants.md`
-(I-1 to I-20) for the contract and its state.
+reports a firing slower than 50 ms (`slow_firing_limit`). Long work goes to
+an `async def` node: Reed starts it as a task with the values of its inputs
+at that moment, keeps propagating, and commits its result when it ends.
+
+```python
+async def plan_route(destination: Destination) -> Route:
+    return await route_service.plan(destination)   # the session keeps answering
+
+flow.add(plan_route, timeout=2.0)                  # optional time limit
+flow.set_input_policy(Command, InputPolicy.REJECT_WHILE_RUNNING)
+```
+
+What a push meets is decided by the policy of each type of input:
+`LATEST_WINS` (the default) merges a push with one of the same types still
+waiting and cancels an older task that a newer call overtakes;
+`PRESERVE_ALL` keeps every push and commits results in the order of the
+calls; `REJECT_WHILE_RUNNING` refuses a push while its chain is busy.
+`can_push(Type)` tells in advance what a push would meet. A node reports
+its state (`idle`, `running`, `waiting`, `returned`, `failed`, `cancelled`)
+through `state(node)`; an artifact reports whether it is committed, current
+and pending through `artifact_state(Type)`; a consumer declared with
+`require_current=True` waits for current inputs instead of firing with the
+last committed ones. See `docs/refactor/architectural_invariants.md` (I-1 to
+I-20) for the contract of Reed 3.
 
 ---
 
@@ -110,6 +131,8 @@ The `examples/` directory contains runnable scripts:
 - `superstep/`: fan-out/fan-in, diamond joins, feedback loops and
   the barrier commit of each superstep.
 - `observability_example.py`: tracing, instruments and provenance.
+- `async_service.py`: an `async def` node calling a service, the policies
+  of inputs, `can_push`, the states of nodes and artifacts.
 
 The examples are scripts that read the state step by step; they wait for
 the quiescence after each push with a small helper of their own,
@@ -130,6 +153,10 @@ the quiescence after each push with a small helper of their own,
   never overlap, and `snapshot()` is safe from any thread.
 - Events: `on_change`, `on_state_change`, `state(node)`, submission
   numbers and announced quiescence.
+- `async def` nodes run as tasks, with local cancellation of overtaken
+  calls, time limits and ordered commits.
+- Admission by policy of input (`InputPolicy`), `can_push`, and the states
+  of artifacts (committed, current, pending).
 - Per-node `TriggerPolicy` (`ANY_INPUT_CHANGED`, `ALL_INPUTS_CHANGED`,
   `MANUAL`) governing execution eligibility.
 - `Sampled` inputs that are read but do not trigger a node.
