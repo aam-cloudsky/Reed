@@ -14,7 +14,6 @@ def node(a: A) -> B:
     return B(a.value)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S3")
 def test_a_session_starts_its_thread_and_close_ends_it():
     before = set(reed_threads())
     flow = Flow()

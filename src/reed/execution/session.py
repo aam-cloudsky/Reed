@@ -60,6 +60,7 @@ from reed.composition.flow.trigger_policy import TriggerPolicy
 from reed.composition.node.artifact_descriptor import InputRole
 from reed.execution.node_session import NodeSession
 from reed.execution.propagation import PropagationPlan
+from reed.execution.runtime import ReedThread
 from reed.execution.snapshot import Snapshot
 from reed.observability.identity import NodeExecutionIdentity
 from reed.observability.provenance import ProvenanceEvent
@@ -240,6 +241,13 @@ class Session:
         # renderer (or `NullPresenter`, a total no-op, for `silent`).
         self._presentation_policy = resolve_presentation_policy(observability)
         self._presenter = build_presenter(self._presentation_policy)
+
+        # Reed 3: the session owns a thread running an asyncio event loop
+        # for its whole life (docs/refactor/architectural_invariants.md, I-1
+        # to I-3, I-12). It is started here and ended by close().
+        self._closed = False
+        self._close_lock = threading.Lock()
+        self._reed_thread = ReedThread(f"reed-{self._execution_id[:8]}")
 
     @property
     def flow(self) -> Flow:
@@ -1508,6 +1516,20 @@ class Session:
                     self.callback_failures.append(result)
 
         asyncio.run(_drain())
+
+    def close(self) -> None:
+        """
+        Stop the session (Reed 3; the contract, Section 10, I-12).
+
+        Ends the thread and the event loop of Reed; whatever is still on the
+        loop is cancelled and awaited first, so that nothing of the session
+        keeps running. Idempotent. Returns once the thread has ended.
+        """
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._reed_thread.stop()
 
     def _find_flow_node(self, node: Callable) -> FlowNode:
         for flow_node in self._flow.flow_nodes:
