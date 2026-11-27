@@ -45,7 +45,8 @@ Reed 3 exports `NodeState`, `NodeRecord` and `StateChange`: the values with
 which a session reports the states of its nodes (`session.state(node)`,
 `session.on_state_change(fn)`), and `InputPolicy`, the policy of a type of
 input declared with `flow.set_input_policy(Type, policy)`, with
-`PushAdmission`, what `session.can_push(Type)` returns.
+`PushAdmission`, what `session.can_push(Type)` returns, and `ArtifactState`,
+what `session.artifact_state(Type)` returns.
 """
 
 from reed.composition.flow.flow_composition import Flow
@@ -57,7 +58,13 @@ from reed.composition.node.node_context import NodeContext
 from reed.composition.node.sampled import Sampled
 from reed.execution.instance_key import InstanceKey
 from reed.execution.session import Session
-from reed.execution.states import NodeRecord, NodeState, PushAdmission, StateChange
+from reed.execution.states import (
+    ArtifactState,
+    NodeRecord,
+    NodeState,
+    PushAdmission,
+    StateChange,
+)
 
 __all__ = [
     "Flow",
@@ -73,4 +80,5 @@ __all__ = [
     "StateChange",
     "InputPolicy",
     "PushAdmission",
+    "ArtifactState",
 ]

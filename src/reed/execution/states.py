@@ -118,3 +118,30 @@ class PushAdmission:
     running: tuple[Callable, ...]
     admitted: bool
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ArtifactState:
+    """
+    The state of one artifact, as `Session.artifact_state(Type)` returns it
+    (Reed 3; the contract, Section 8; I-15).
+
+    The three properties may hold together:
+
+    - `committed`: the value is in the repository;
+    - `current`: the revisions it records are the current revisions of its
+      inputs (an external value, which records none, is current once
+      committed);
+    - `pending`: a call of its producer is running, or has ended and is not
+      yet processed, to replace it.
+
+    `revision` is its version number and `inputs` the revisions of the
+    inputs it used, by type (empty for an external value).
+    """
+
+    domain_type: type
+    committed: bool
+    current: bool
+    pending: bool
+    revision: int | None = None
+    inputs: "dict[type, int] | None" = None

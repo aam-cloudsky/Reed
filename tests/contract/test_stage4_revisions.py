@@ -34,7 +34,6 @@ def test_a_value_records_the_revisions_of_the_inputs_it_used():
     assert session.repository.get_artifact_record(A).dependencies == {}  # external
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S18")
 def test_committed_current_and_pending_hold_together():
     service = FakeService()
 
@@ -72,7 +71,6 @@ def test_committed_current_and_pending_hold_together():
     assert (after.committed, after.current, after.pending) == (True, True, False)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S18")
 def test_i15_the_four_dimensions_are_independent():
     service = FakeService()
 

@@ -88,7 +88,13 @@ from reed.execution.propagation import PropagationPlan
 from reed.execution.notifications import Dispatcher
 from reed.execution.runtime import ReedThread
 from reed.composition.flow.input_policy import InputPolicy
-from reed.execution.states import NodeRecord, NodeState, PushAdmission, StateChange
+from reed.execution.states import (
+    ArtifactState,
+    NodeRecord,
+    NodeState,
+    PushAdmission,
+    StateChange,
+)
 from reed.execution.snapshot import Snapshot
 from reed.observability.identity import NodeExecutionIdentity
 from reed.observability.provenance import ProvenanceEvent
@@ -369,6 +375,7 @@ class Session:
         # Tasks started whose end has not been processed yet, per node: the
         # chain stays busy for admission until the result is committed.
         self._unfinished: dict[FlowNode, int] = {}
+        self._unfinished_keys: dict[tuple[FlowNode, InstanceKey], int] = {}
         self._tasks_running = 0
         self._displayed: dict[FlowNode, NodeState] = {}
         self._ancestors: dict[FlowNode, frozenset] = {}
@@ -905,6 +912,42 @@ class Session:
             running=tuple(node.definition.function for node in running),
             admitted=reason is None,
             reason=reason,
+        )
+
+    def artifact_state(
+        self, domain_type: type, instance: "InstanceKey | None" = None
+    ) -> ArtifactState:
+        """
+        The state of the artifact `domain_type` (of `instance`, the
+        singleton by default): committed, current, pending, its revision
+        and the revisions of the inputs it used (Reed 3; the contract,
+        Section 8; I-15). Read from any thread; a picture of the moment,
+        possibly taken while a propagation runs.
+        """
+        key = instance if instance is not None else InstanceKey.singleton()
+        record = self._repository.get_artifact_record(domain_type, instance=key)
+        producer = self._flow.dependency_graph.producer_of(domain_type)
+        with self._pending_lock:
+            pending = producer is not None and self._unfinished_keys.get((producer, key), 0) > 0
+        if record is None:
+            return ArtifactState(domain_type, committed=False, current=False, pending=pending)
+        dependencies = dict(record.dependencies)
+        dependency_instances = dict(record.provenance.dependency_instances)
+        current = True
+        for dependency, version in dependencies.items():
+            source = self._repository.get_artifact_record(
+                dependency, instance=dependency_instances.get(dependency, InstanceKey.singleton())
+            )
+            if source is None or source.version != version:
+                current = False
+                break
+        return ArtifactState(
+            domain_type,
+            committed=True,
+            current=current,
+            pending=pending,
+            revision=record.version.number,
+            inputs={dependency: version.number for dependency, version in dependencies.items()},
         )
 
     def can_push(self, domain_type: type) -> PushAdmission:
@@ -1760,6 +1803,7 @@ class Session:
         with self._pending_lock:
             self._running_tasks[start.flow_node] = self._running_tasks.get(start.flow_node, 0) + 1
             self._unfinished[start.flow_node] = self._unfinished.get(start.flow_node, 0) + 1
+            self._unfinished_keys[key] = self._unfinished_keys.get(key, 0) + 1
             self._tasks_running += 1
         firing.task = self._reed_thread.loop.create_task(
             self._task_body(start), name=f"reed-task-{start.flow_node.node_id}-{number}"
@@ -1840,6 +1884,7 @@ class Session:
                 self._open_firings[key].pop(ready.firing.number, None)
                 with self._pending_lock:
                     self._unfinished[ready.firing.flow_node] -= 1
+                    self._unfinished_keys[key] -= 1
                 self._current_submission = ready.submission
                 self._finish_firing(ready)
             self._refresh_node_states()
