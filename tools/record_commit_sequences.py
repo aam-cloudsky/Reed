@@ -50,8 +50,8 @@ def _install_hook() -> None:
 
     original = session_module.Session._commit
 
-    def recording_commit(self, value, *, origin, producer=None, instance=None):
-        record = original(self, value, origin=origin, producer=producer, instance=instance)
+    def recording_commit(self, value, *, origin, producer=None, instance=None, **kwargs):
+        record = original(self, value, origin=origin, producer=producer, instance=instance, **kwargs)
         line = [
             origin.name,
             producer.flow_node.node_id if producer is not None else "",

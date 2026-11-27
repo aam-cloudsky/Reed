@@ -106,7 +106,7 @@ from reed.observability.storage import (
     merge_discovered_instruments,
     write_manifest,
 )
-from reed.execution.artifact_record import ArtifactOrigin, ArtifactRecord
+from reed.execution.artifact_record import ArtifactOrigin, ArtifactRecord, ArtifactVersion
 from collections import deque
 from collections.abc import Mapping
 from reed.execution.instance_key import InstanceKey
@@ -172,6 +172,8 @@ class _StagedFiring:
     identity: NodeExecutionIdentity
     value: object
     used_events: "tuple[ProvenanceEvent, ...]"
+    dependencies: "dict[type, ArtifactVersion] | None" = None
+    dependency_instances: "dict[type, InstanceKey] | None" = None
 
 
 @dataclass(frozen=True)
@@ -188,6 +190,8 @@ class _TaskStart:
     call_kwargs: "dict[str, object]"
     used_events: "tuple[ProvenanceEvent, ...]"
     depth: int
+    dependencies: "dict[type, ArtifactVersion] | None" = None
+    dependency_instances: "dict[type, InstanceKey] | None" = None
 
 
 @dataclass(eq=False)
@@ -203,6 +207,8 @@ class _Firing:
     cancellable: bool
     depth: int
     start_time: float
+    dependencies: "dict[type, ArtifactVersion] | None" = None
+    dependency_instances: "dict[type, InstanceKey] | None" = None
     task: "asyncio.Task | None" = None
     overtaken: bool = False
 
@@ -526,6 +532,8 @@ class Session:
         origin: "ArtifactOrigin",
         producer: "NodeSession | None" = None,
         instance: "InstanceKey | None" = None,
+        dependencies: "dict[type, ArtifactVersion] | None" = None,
+        dependency_instances: "dict[type, InstanceKey] | None" = None,
     ) -> "ArtifactRecord":
         """
         The one shared commit operation (Slice 22D,
@@ -557,13 +565,28 @@ class Session:
         `producer`, same empty `dependencies`. Stores the new record via
         `self.repository.set_artifact_record(...)` and returns it.
         """
+        # Reed 3, S17: an external value records no dependencies; a value of
+        # a node records the revisions of the inputs it used.
+        if origin is ArtifactOrigin.EXTERNAL:
+            dependencies, dependency_instances = {}, {}
         existing = self._repository.get_artifact_record(type(value), instance=instance)
         if existing is not None:
-            existing.advance(value, origin=origin, producer=producer)
+            existing.advance(
+                value,
+                origin=origin,
+                producer=producer,
+                dependencies=dependencies,
+                dependency_instances=dependency_instances,
+            )
             return existing
 
         record = ArtifactRecord(value=value)
-        record.provenance.advance(origin=origin, producer=producer)
+        record.provenance.advance(
+            origin=origin,
+            producer=producer,
+            dependencies=dependencies,
+            dependency_instances=dependency_instances,
+        )
         self._repository.set_artifact_record(record, instance=instance)
         return record
 
@@ -1538,8 +1561,20 @@ class Session:
                         identity = self._begin_node_execution(flow_node, instance=instance)
                         call_kwargs = self._build_call_kwargs(flow_node, identity, instance=instance)
                         used = self._used_provenance_events(flow_node, identity, instance=instance)
+                        dependencies, dependency_instances = self._input_revisions(
+                            flow_node, instance
+                        )
                         staged.append(
-                            _TaskStart(flow_node, instance, identity, call_kwargs, tuple(used), depth)
+                            _TaskStart(
+                                flow_node,
+                                instance,
+                                identity,
+                                call_kwargs,
+                                tuple(used),
+                                depth,
+                                dependencies,
+                                dependency_instances,
+                            )
                         )
                         continue
                     if flow_node.context is not None:
@@ -1591,6 +1626,7 @@ class Session:
         """
         node_session = self.node_session(flow_node.definition.function)
         used_events = self._used_provenance_events(flow_node, identity, instance=instance)
+        dependencies, dependency_instances = self._input_revisions(flow_node, instance)
         self._record_trace_event("node_started", identity)
         self._set_node_state(flow_node, NodeState.RUNNING)
         self._safe_presenter_call(self._presenter.on_node_started, identity, depth=depth)
@@ -1628,6 +1664,8 @@ class Session:
             identity=identity,
             value=result,
             used_events=tuple(used_events),
+            dependencies=dependencies,
+            dependency_instances=dependency_instances,
         )
 
     def _commit_superstep(self, staged: "list[_StagedFiring]") -> None:
@@ -1641,7 +1679,12 @@ class Session:
         committed: list[tuple[_StagedFiring, ArtifactRecord]] = []
         for firing in firings:
             node_session = self.node_session(firing.flow_node.definition.function)
-            record = node_session.wrap(firing.value, instance=firing.instance)
+            record = node_session.wrap(
+                firing.value,
+                instance=firing.instance,
+                dependencies=firing.dependencies,
+                dependency_instances=firing.dependency_instances,
+            )
             node_session.commit(record, instance=firing.instance)
             committed.append((firing, record))
             self._set_node_state(
@@ -1706,6 +1749,8 @@ class Session:
             cancellable=self._current_cancellable,
             depth=start.depth,
             start_time=time.monotonic(),
+            dependencies=start.dependencies,
+            dependency_instances=start.dependency_instances,
         )
         open_firings[number] = firing
         self._record_trace_event("node_started", start.identity)
@@ -1840,7 +1885,12 @@ class Session:
             self._set_node_state(flow_node, NodeState.CANCELLED)
             return
         node_session = self.node_session(flow_node.definition.function)
-        record = node_session.wrap(event.value, instance=firing.instance)
+        record = node_session.wrap(
+            event.value,
+            instance=firing.instance,
+            dependencies=firing.dependencies,
+            dependency_instances=firing.dependency_instances,
+        )
         node_session.commit(record, instance=firing.instance)
         self._set_node_state(flow_node, NodeState.RETURNED, revision=record.version.number)
         self._record_trace_event("node_finished", firing.identity)
@@ -1956,6 +2006,34 @@ class Session:
         """
         key = instance if instance is not None else InstanceKey.singleton()
         return repr(key.key)
+
+    def _input_revisions(
+        self, flow_node: "FlowNode", instance: "InstanceKey"
+    ) -> "tuple[dict[type, ArtifactVersion], dict[type, InstanceKey]]":
+        """
+        The revisions of the inputs a firing uses, read when it starts (Reed
+        3, S17): for each non-collective consumed type, the version of the
+        record it reads (its own instance first, else the singleton, as
+        `_used_provenance_events` resolves it) and that instance.
+        """
+        singleton_key = InstanceKey.singleton()
+        dependencies: dict[type, ArtifactVersion] = {}
+        dependency_instances: dict[type, InstanceKey] = {}
+        for descriptor in flow_node.consumed_artifacts:
+            if descriptor.is_collective:
+                continue
+            resolved = instance
+            record = self._repository.get_artifact_record(descriptor.domain_type, instance=instance)
+            if record is None and instance != singleton_key:
+                resolved = singleton_key
+                record = self._repository.get_artifact_record(
+                    descriptor.domain_type, instance=singleton_key
+                )
+            if record is None:
+                continue
+            dependencies[descriptor.domain_type] = record.version
+            dependency_instances[descriptor.domain_type] = resolved
+        return dependencies, dependency_instances
 
     def _used_provenance_events(
         self,

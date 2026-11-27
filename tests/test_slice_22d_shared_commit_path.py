@@ -133,7 +133,8 @@ def test_first_commit_of_a_type_still_starts_at_artifact_version_initial():
     assert record.version.number == 1
     assert record.provenance.origin is ArtifactOrigin.NODE
     assert record.provenance.producer is session.node_session(produce)
-    assert record.provenance.dependencies == {}
+    # Reed 3 (S17): a value of a node records the revisions of its inputs.
+    assert record.provenance.dependencies == {Measurement: ArtifactVersion.initial()}
 
 
 def test_node_session_no_longer_has_a_private_provenance_field():

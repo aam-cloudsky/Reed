@@ -153,6 +153,8 @@ class NodeSession:
         domain_value: object,
         *,
         instance: "InstanceKey | None" = None,
+        dependencies: "dict | None" = None,
+        dependency_instances: "dict | None" = None,
     ) -> "ArtifactRecord":
         """
         Wrap `domain_value` -- a node function's returned domain value --
@@ -189,7 +191,12 @@ class NodeSession:
         `self._last_output`).
         """
         return self._session._commit(
-            domain_value, origin=ArtifactOrigin.NODE, producer=self, instance=instance
+            domain_value,
+            origin=ArtifactOrigin.NODE,
+            producer=self,
+            instance=instance,
+            dependencies=dependencies,
+            dependency_instances=dependency_instances,
         )
 
     def commit(
