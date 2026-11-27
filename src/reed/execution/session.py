@@ -253,6 +253,10 @@ class Session:
         # they can be read from any thread; the tuples of subscribers are
         # replaced whole under `_subscribe_lock`.
         self._node_records: dict[FlowNode, NodeRecord] = {}
+        # Reed 3 (I-6): the snapshot published at the end of the last
+        # completed propagation. Replacing one reference is atomic, so
+        # snapshot() can return it from any thread.
+        self._published: Snapshot = Snapshot({})
         self._reported_error: BaseException | None = None
         self._subscribe_lock = threading.Lock()
         self._state_subscribers: tuple[Callable[[StateChange], object], ...] = ()
@@ -680,7 +684,8 @@ class Session:
             self._after_propagation()
 
     def _after_propagation(self) -> None:
-        """Hook run on the thread of Reed after every propagation."""
+        """Publish the state of the completed propagation (I-6)."""
+        self._published = Snapshot.from_repository(self._repository)
 
     def _announce_quiescence_if_idle(self) -> None:
         """Announce quiescence if the queue is empty and no node is running (I-11)."""
@@ -724,24 +729,20 @@ class Session:
 
     def snapshot(self) -> Snapshot:
         """
-        The full current state of this `Session`'s repository, as plain
-        domain values (Slice 22G;
-        docs/refactor/session_snapshot_decision.md section 5 "`push()` and
-        `snapshot()`"; architectural_invariants.md #33).
+        The state committed by the last completed propagation, as plain
+        domain values (Slice 22G; Reed 3, I-6).
 
-        Reads every domain type currently committed in `self.repository` at
-        the moment this method is called -- not scoped to whatever the most
-        recent `push()` touched -- and returns an immutable `Snapshot`
-        exposing plain domain values only, never `ArtifactRecord`
-        (`reed/execution/snapshot.py`'s own docstring covers why and how).
-        There is no automatic history: each call builds a fresh `Snapshot`
-        reflecting repository state at that moment, and a later commit into
-        the repository never changes a `Snapshot` already returned.
-        `self.repository` remains the lower-level escape hatch it is today
-        ("latest known value of X, whenever committed"); `snapshot()`
-        answers "what does the repository look like right now."
+        At the end of every propagation the thread of Reed builds an
+        immutable `Snapshot` of the whole repository -- not only what that
+        propagation touched -- and publishes it by replacing one reference.
+        `snapshot()` returns that reference, from any thread: never a state
+        in the middle of a propagation, and possibly not yet including an
+        event already submitted. Staged values are never in it. A later
+        propagation never changes a `Snapshot` already returned.
+        `self.repository` remains the lower-level escape hatch, read without
+        that guarantee.
         """
-        return Snapshot.from_repository(self._repository)
+        return self._published
 
     def remove_instance(self, domain_type: type, instance: "InstanceKey") -> bool:
         """

@@ -11,7 +11,6 @@ from support.settle import settle
 
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S5")
 def test_every_snapshot_is_a_complete_state_while_threads_push():
     session = chain_and_fork().session(observability="silent")
     stop = threading.Event()
