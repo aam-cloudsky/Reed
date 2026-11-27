@@ -42,7 +42,6 @@ def test_an_async_def_node_is_accepted():
     assert flow_node.is_async
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S11")
 def test_i3_a_task_receives_values_and_its_result_enters_as_an_event():
     received: list = []
 
@@ -63,7 +62,6 @@ def test_i3_a_task_receives_values_and_its_result_enters_as_an_event():
     assert record.provenance.producer.flow_node.definition.function is remote
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S11")
 def test_the_propagation_goes_on_while_a_task_runs():
     service = FakeService()
 
@@ -105,7 +103,6 @@ def test_the_propagation_goes_on_while_a_task_runs():
     assert [c.submission for c in quiescent] == [1]
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S11")
 @pytest.mark.parametrize("order", list(itertools.permutations([1, 2, 3])))
 def test_i2_tasks_ending_in_every_order_never_overlap_propagations(order):
     service = FakeService()
@@ -159,7 +156,6 @@ def test_i2_tasks_ending_in_every_order_never_overlap_propagations(order):
     assert most == 1
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S12")
 @pytest.mark.parametrize("first_to_end", [1, 2])
 def test_i9_a_result_overtaken_by_a_newer_call_is_never_committed(first_to_end):
     service = FakeService()
@@ -190,7 +186,6 @@ def test_i9_a_result_overtaken_by_a_newer_call_is_never_committed(first_to_end):
     assert session.state(remote).state is reed.NodeState.RETURNED
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S12")
 def test_i16_a_refusal_is_a_value_and_a_technical_failure_keeps_the_previous_value():
     service = FakeService()
 
@@ -225,7 +220,6 @@ def test_i16_a_refusal_is_a_value_and_a_technical_failure_keeps_the_previous_val
     assert isinstance(record.error, ConnectionError)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S12")
 def test_i11_failure_of_a_task_ends_in_quiescence_and_helper_raises():
     async def remote(a: A) -> B:
         raise RuntimeError("remote failure")
@@ -239,7 +233,6 @@ def test_i11_failure_of_a_task_ends_in_quiescence_and_helper_raises():
     assert session.state(remote).state is reed.NodeState.FAILED
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S12")
 def test_i12_close_cancels_a_running_task():
     service = FakeService()
 

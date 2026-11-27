@@ -71,6 +71,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
+import asyncio
 import functools
 import logging
 import threading
@@ -170,6 +171,58 @@ class _StagedFiring:
     identity: NodeExecutionIdentity
     value: object
     used_events: "tuple[ProvenanceEvent, ...]"
+
+
+@dataclass(frozen=True)
+class _TaskStart:
+    """
+    The firing of an async def node, decided in a superstep and started at
+    its barrier (Reed 3, S11): the task is created only if the superstep
+    commits, with the values of the inputs of that moment.
+    """
+
+    flow_node: "FlowNode"
+    instance: InstanceKey
+    identity: NodeExecutionIdentity
+    call_kwargs: "dict[str, object]"
+    used_events: "tuple[ProvenanceEvent, ...]"
+    depth: int
+
+
+@dataclass(eq=False)
+class _Firing:
+    """One running task of an async def node, numbered per (node, instance)."""
+
+    flow_node: "FlowNode"
+    instance: InstanceKey
+    number: int
+    identity: NodeExecutionIdentity
+    used_events: "tuple[ProvenanceEvent, ...]"
+    submission: "int | None"
+    cancellable: bool
+    depth: int
+    start_time: float
+    task: "asyncio.Task | None" = None
+    overtaken: bool = False
+
+
+@dataclass(frozen=True)
+class _ResultEvent:
+    """
+    The end of a task, as an event of the queue (Reed 3, I-3): a value, an
+    error, or a cancellation. It carries the submission that started the
+    task (I-18).
+    """
+
+    firing: _Firing
+    outcome: str  # "value", "failed" or "cancelled"
+    value: object = None
+    error: "BaseException | None" = None
+    duration: float = 0.0
+
+    @property
+    def submission(self) -> "int | None":
+        return self.firing.submission
 
 
 @dataclass(frozen=True)
@@ -286,6 +339,24 @@ class Session:
         # they can be read from any thread; the tuples of subscribers are
         # replaced whole under `_subscribe_lock`.
         self._node_records: dict[FlowNode, NodeRecord] = {}
+        # Reed 3, stage 2: tasks of async def nodes. Every firing of a
+        # (node, instance) gets the next number; results are committed in
+        # that order (I-20), a result arriving before its turn is held.
+        # `_displayed` is the last state reported per node: RUNNING while a
+        # task of the node runs, WAITING while a task upstream of it runs,
+        # else the state of its last call.
+        self._firing_numbers: dict[tuple[FlowNode, InstanceKey], int] = {}
+        self._next_to_commit: dict[tuple[FlowNode, InstanceKey], int] = {}
+        self._held_results: dict[tuple[FlowNode, InstanceKey], dict[int, _ResultEvent]] = {}
+        self._open_firings: dict[tuple[FlowNode, InstanceKey], dict[int, _Firing]] = {}
+        self._running_tasks: dict[FlowNode, int] = {}
+        self._tasks_running = 0
+        self._displayed: dict[FlowNode, NodeState] = {}
+        self._ancestors: dict[FlowNode, frozenset] = {}
+        self._ancestors_size = -1
+        # Stage 3: whether the event being processed lets a newer firing
+        # cancel an older task (latest wins).
+        self._current_cancellable = True
         # Reed 3 (I-6): the snapshot published at the end of the last
         # completed propagation. Replacing one reference is atomic, so
         # snapshot() can return it from any thread.
@@ -686,7 +757,10 @@ class Session:
                 self._drain_scheduled = False
                 return
             event = self._events.popleft()
-        self._process(event)
+        if isinstance(event, _ResultEvent):
+            self._process_result(event)
+        else:
+            self._process(event)
         with self._pending_lock:
             more = bool(self._events) and not self._closed
             if not more:
@@ -710,7 +784,7 @@ class Session:
                 )
         finally:
             self._reported_error = None
-            self._last_processed = event.submission
+            self._last_processed = max(self._last_processed, event.submission)
             self._after_propagation()
 
     def _after_propagation(self) -> None:
@@ -720,7 +794,7 @@ class Session:
     def _announce_quiescence_if_idle(self) -> None:
         """Announce quiescence if the queue is empty and no node is running (I-11)."""
         with self._pending_lock:
-            if self._events or self._closed:
+            if self._events or self._closed or self._tasks_running:
                 return
         submission = self._last_processed
         self._record_session_trace("quiescent", submission)
@@ -1267,6 +1341,16 @@ class Session:
                     if not self._is_ready_worker(flow_node, instance):
                         continue
                     current = flow_node
+                    if flow_node.is_async:
+                        # Reed 3, S11: an async def node is started as a task
+                        # at the barrier, with the values of this moment.
+                        identity = self._begin_node_execution(flow_node, instance=instance)
+                        call_kwargs = self._build_call_kwargs(flow_node, identity, instance=instance)
+                        used = self._used_provenance_events(flow_node, identity, instance=instance)
+                        staged.append(
+                            _TaskStart(flow_node, instance, identity, call_kwargs, tuple(used), depth)
+                        )
+                        continue
                     if flow_node.context is not None:
                         node_session = self.node_session(flow_node.definition.function)
                         checkpoints.append(
@@ -1288,7 +1372,7 @@ class Session:
             if current is not None:
                 self._report_failure(current, exc)
                 for firing in staged:
-                    if firing.flow_node is not current:
+                    if isinstance(firing, _StagedFiring) and firing.flow_node is not current:
                         self._set_node_state(firing.flow_node, NodeState.CANCELLED)
             raise
         return staged
@@ -1361,8 +1445,10 @@ class Session:
         workers consumed, then notify observers and record the new values at
         their consumers (issue #31; invariants #21, #36, #37).
         """
+        starts = [item for item in staged if isinstance(item, _TaskStart)]
+        firings = [item for item in staged if isinstance(item, _StagedFiring)]
         committed: list[tuple[_StagedFiring, ArtifactRecord]] = []
-        for firing in staged:
+        for firing in firings:
             node_session = self.node_session(firing.flow_node.definition.function)
             record = node_session.wrap(firing.value, instance=firing.instance)
             node_session.commit(record, instance=firing.instance)
@@ -1390,6 +1476,237 @@ class Session:
             for consumer in graph.ordered_consumers_of(domain_type):
                 self._record_input(consumer, domain_type, record.value, instance=firing.instance)
             self._notify_commit(record.value, producer=firing.flow_node)
+
+        for start in starts:
+            self._start_task(start)
+
+    # ------------------------------------------------------------------
+    # Reed 3, stage 2: tasks of async def nodes
+    # ------------------------------------------------------------------
+
+    def _start_task(self, start: _TaskStart) -> None:
+        """
+        Start the task of one firing of an async def node on the loop of
+        Reed (S11). The propagation goes on without it; its end comes back
+        as a `_ResultEvent`. A newer firing overtakes the older tasks of the
+        same node and instance: they are cancelled locally and their results
+        dropped (I-9), when both firings come from inputs declared latest
+        wins.
+        """
+        key = (start.flow_node, start.instance)
+        number = self._firing_numbers.get(key, 0) + 1
+        self._firing_numbers[key] = number
+        self._next_to_commit.setdefault(key, 1)
+        open_firings = self._open_firings.setdefault(key, {})
+        for older in open_firings.values():
+            if older.overtaken or not (older.cancellable and self._current_cancellable):
+                continue
+            older.overtaken = True
+            self._record_session_trace("cancelled", older.submission, start.flow_node.node_id)
+            if older.task is not None and not older.task.done():
+                older.task.cancel()
+        firing = _Firing(
+            flow_node=start.flow_node,
+            instance=start.instance,
+            number=number,
+            identity=start.identity,
+            used_events=start.used_events,
+            submission=self._current_submission,
+            cancellable=self._current_cancellable,
+            depth=start.depth,
+            start_time=time.monotonic(),
+        )
+        open_firings[number] = firing
+        self._record_trace_event("node_started", start.identity)
+        self._safe_presenter_call(
+            self._presenter.on_node_started, start.identity, depth=start.depth
+        )
+        self._running_tasks[start.flow_node] = self._running_tasks.get(start.flow_node, 0) + 1
+        self._tasks_running += 1
+        firing.task = self._reed_thread.loop.create_task(
+            self._task_body(start), name=f"reed-task-{start.flow_node.node_id}-{number}"
+        )
+        firing.task.add_done_callback(functools.partial(self._on_task_done, firing))
+        self._refresh_node_states()
+
+    async def _task_body(self, start: _TaskStart) -> object:
+        """The task: call the node with the values it was started with (I-3)."""
+        return await start.flow_node.definition.function(**start.call_kwargs)
+
+    def _on_task_done(self, firing: _Firing, task: "asyncio.Task") -> None:
+        """Turn the end of a task into an event of the queue (I-3)."""
+        self._running_tasks[firing.flow_node] -= 1
+        self._tasks_running -= 1
+        duration = time.monotonic() - firing.start_time
+        if task.cancelled():
+            event = _ResultEvent(firing, "cancelled", duration=duration)
+        elif task.exception() is not None:
+            event = _ResultEvent(firing, "failed", error=task.exception(), duration=duration)
+        else:
+            value = task.result()
+            try:
+                _check_output_type(firing.flow_node, value)
+            except TypeError as exc:
+                event = _ResultEvent(firing, "failed", error=exc, duration=duration)
+            else:
+                event = _ResultEvent(firing, "value", value=value, duration=duration)
+        with self._pending_lock:
+            closed = self._closed
+            if not closed:
+                self._events.append(event)
+                schedule = not self._drain_scheduled
+                self._drain_scheduled = True
+        if closed:
+            # close() cancelled the task: nothing reaches the session (I-12).
+            self._current_submission = firing.submission
+            self._record_session_trace("cancelled", firing.submission, firing.flow_node.node_id)
+            self._set_node_state(firing.flow_node, NodeState.CANCELLED)
+            return
+        if schedule:
+            self._schedule_drain()
+
+    def _process_result(self, event: _ResultEvent) -> None:
+        """
+        One propagation for the end of a task; never raises (I-11). Results
+        of one node and instance are committed in the order of the firings
+        (I-20): a result whose turn has not come is held until the firings
+        before it end, and an overtaken one is dropped (I-9).
+        """
+        firing = event.firing
+        key = (firing.flow_node, firing.instance)
+        self._current_submission = event.submission
+        self._current_cancellable = firing.cancellable
+        try:
+            self._held_results.setdefault(key, {})[firing.number] = event
+            held = self._held_results[key]
+            while self._next_to_commit[key] in held:
+                ready = held.pop(self._next_to_commit[key])
+                self._next_to_commit[key] += 1
+                self._open_firings[key].pop(ready.firing.number, None)
+                self._current_submission = ready.submission
+                self._finish_firing(ready)
+            self._refresh_node_states()
+            self._run_plan(self._propagation_plan())
+        except BaseException as exc:  # noqa: BLE001 -- reported by events; the consumer survives
+            if exc is not self._reported_error:
+                self._record_session_trace("failed", event.submission)
+                self._post_state_change(
+                    StateChange(kind="error", submission=event.submission, error=exc)
+                )
+        finally:
+            self._reported_error = None
+            self._current_cancellable = True
+            self._last_processed = max(self._last_processed, event.submission or 0)
+            self._after_propagation()
+
+    def _finish_firing(self, event: _ResultEvent) -> None:
+        """Commit, fail, cancel or drop one ended firing, in its turn."""
+        firing = event.firing
+        flow_node = firing.flow_node
+        if firing.overtaken:
+            if event.outcome == "value":
+                self._record_session_trace("dropped", firing.submission, flow_node.node_id)
+                self._post_state_change(
+                    StateChange(
+                        kind="dropped",
+                        submission=firing.submission,
+                        node=flow_node.definition.function,
+                        detail="overtaken",
+                    )
+                )
+            self._set_node_state(flow_node, NodeState.CANCELLED)
+            return
+        if event.outcome == "failed":
+            self._safe_presenter_call(
+                self._presenter.on_node_error, firing.identity, event.error, duration=event.duration
+            )
+            self._record_session_trace("failed", firing.submission, flow_node.node_id)
+            self._set_node_state(flow_node, NodeState.FAILED, error=event.error)
+            return
+        if event.outcome == "cancelled":
+            self._record_session_trace("cancelled", firing.submission, flow_node.node_id)
+            self._set_node_state(flow_node, NodeState.CANCELLED)
+            return
+        node_session = self.node_session(flow_node.definition.function)
+        record = node_session.wrap(event.value, instance=firing.instance)
+        node_session.commit(record, instance=firing.instance)
+        self._set_node_state(flow_node, NodeState.RETURNED, revision=record.version.number)
+        self._record_trace_event("node_finished", firing.identity)
+        self._safe_presenter_call(
+            self._presenter.on_node_finished,
+            firing.identity,
+            depth=firing.depth,
+            duration=event.duration,
+        )
+        if self._provenance_store is not None:
+            for used in firing.used_events:
+                self._provenance_store.append(used)
+        self._emit_generated_provenance_event(record, firing.identity, instance=firing.instance)
+        domain_type = type(record.value)
+        for consumer in self._flow.dependency_graph.ordered_consumers_of(domain_type):
+            self._record_input(consumer, domain_type, record.value, instance=firing.instance)
+        self._notify_commit(record.value, producer=flow_node)
+
+    def _ancestors_of(self, flow_node: "FlowNode") -> frozenset:
+        """The nodes upstream of `flow_node`, transitively (for WAITING)."""
+        if self._ancestors_size != len(self._flow.flow_nodes):
+            self._ancestors = {}
+            self._ancestors_size = len(self._flow.flow_nodes)
+        cached = self._ancestors.get(flow_node)
+        if cached is None:
+            seen: set = set()
+            frontier = list(self._input_producers(flow_node))
+            while frontier:
+                node = frontier.pop()
+                if node in seen:
+                    continue
+                seen.add(node)
+                frontier.extend(self._input_producers(node))
+            cached = self._ancestors[flow_node] = frozenset(seen)
+        return cached
+
+    def _displayed_state(self, flow_node: "FlowNode") -> NodeState:
+        if self._running_tasks.get(flow_node, 0) > 0:
+            return NodeState.RUNNING
+        if self._tasks_running and any(
+            self._running_tasks.get(ancestor, 0) > 0 for ancestor in self._ancestors_of(flow_node)
+        ):
+            return NodeState.WAITING
+        record = self._node_records.get(flow_node)
+        return record.state if record is not None else NodeState.IDLE
+
+    def _refresh_node_states(self) -> None:
+        """Report every node whose displayed state changed (RUNNING, WAITING)."""
+        for flow_node in self._flow.flow_nodes:
+            self._report_state(flow_node)
+
+    def _report_state(self, flow_node: "FlowNode", error: "BaseException | None" = None) -> None:
+        state = self._displayed_state(flow_node)
+        if self._displayed.get(flow_node, NodeState.IDLE) is state and error is None:
+            return
+        self._displayed[flow_node] = state
+        self._post_state_change(
+            StateChange(
+                kind="node",
+                submission=self._current_submission,
+                node=flow_node.definition.function,
+                state=state,
+                error=error,
+            )
+        )
+
+    async def _cancel_tasks(self) -> None:
+        """Cancel every running task and wait until none is left (I-12)."""
+        tasks = [
+            firing.task
+            for by_number in self._open_firings.values()
+            for firing in by_number.values()
+            if firing.task is not None and not firing.task.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @staticmethod
     def _artifact_id(domain_type: type) -> str:
@@ -1639,8 +1956,17 @@ class Session:
         """
         flow_node = self._find_flow_node(node)
         record = self._node_records.get(flow_node)
+        state = self._displayed_state(flow_node)
         if record is None:
-            return NodeRecord(node=node, state=NodeState.IDLE)
+            return NodeRecord(node=node, state=state)
+        if record.state is not state:
+            return NodeRecord(
+                node=record.node,
+                state=state,
+                revision=record.revision,
+                error=record.error,
+                submission=record.submission,
+            )
         return record
 
     def _post_state_change(self, change: StateChange) -> None:
@@ -1667,17 +1993,7 @@ class Session:
             submission=self._current_submission,
         )
         self._node_records[flow_node] = record
-        if previous is not None and previous.state is state and error is None:
-            return
-        self._post_state_change(
-            StateChange(
-                kind="node",
-                submission=self._current_submission,
-                node=record.node,
-                state=state,
-                error=error,
-            )
-        )
+        self._report_state(flow_node, error)
 
     def _report_slow_firing(self, flow_node: "FlowNode", duration: float) -> None:
         """Report a def node above the limit of the session (I-10); never interrupts it."""
@@ -1763,6 +2079,13 @@ class Session:
             self._post_state_change(
                 StateChange(kind="dropped", submission=event.submission, detail="closed")
             )
+        if not self._reed_thread.is_current and self._reed_thread.thread.is_alive():
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._cancel_tasks(), self._reed_thread.loop
+                ).result(10)
+            except RuntimeError:  # the loop is already closed
+                pass
         self._reed_thread.stop()
         self._dispatcher.stop()
 
