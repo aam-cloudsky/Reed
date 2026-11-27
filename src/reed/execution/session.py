@@ -1565,6 +1565,10 @@ class Session:
         """Coverage and `TriggerPolicy` eligibility for one (node, instance)."""
         if not self._is_fully_covered(flow_node, instance=instance):
             return False
+        if flow_node.require_current and self._upstream_unfinished(flow_node):
+            # Reed 3, S19: the consumer requires current inputs; its
+            # freshness is kept, and it fires once the tasks upstream end.
+            return False
         # Freshness only ever holds TRIGGERING-role types (`_record_input`),
         # so any fresh type is a valid "arrived" type for the policy check.
         fresh = self._effective_fresh_types(flow_node, instance=instance)
@@ -1971,6 +1975,15 @@ class Session:
                 frontier.extend(self._input_producers(node))
             cached = self._ancestors[flow_node] = frozenset(seen)
         return cached
+
+    def _upstream_unfinished(self, flow_node: "FlowNode") -> bool:
+        """Whether a task upstream of `flow_node` has started and its end is not processed."""
+        with self._pending_lock:
+            if not any(self._unfinished.values()):
+                return False
+            return any(
+                self._unfinished.get(ancestor, 0) > 0 for ancestor in self._ancestors_of(flow_node)
+            )
 
     def _displayed_state(self, flow_node: "FlowNode") -> NodeState:
         if self._running_tasks.get(flow_node, 0) > 0:

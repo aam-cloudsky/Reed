@@ -103,7 +103,6 @@ def test_i15_the_four_dimensions_are_independent():
     assert session.can_push(Start).admitted is True
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S19")
 @pytest.mark.parametrize("require_current", [False, True])
 def test_the_policy_of_consumers(require_current):
     service = FakeService()

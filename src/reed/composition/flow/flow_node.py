@@ -85,6 +85,12 @@ class FlowNode:
     # seconds; None for no limit. When it passes, the task is cancelled and
     # the node fails with TimeoutError.
     timeout: float | None = None
+    # Reed 3, stage 4: the policy of a consumer. False (the default): the
+    # node fires with the last committed values of its inputs, even if no
+    # longer current. True: it does not fire while a task upstream of it has
+    # started and its end is not processed, so it fires with current,
+    # consistent inputs.
+    require_current: bool = False
     # Milestone O2 originally added a declared-Instruments field here
     # (`instruments: tuple[Instrument, ...] = ()`, populated by
     # `flow.add(node, instruments=[...])`). Milestone O7, Slice O7i

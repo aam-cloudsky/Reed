@@ -223,6 +223,7 @@ class Flow:
         trigger_policy: TriggerPolicy = TriggerPolicy.ALL_INPUTS_CHANGED,
         on_output: Callable[[OutputT], object] | None = None,
         timeout: float | None = None,
+        require_current: bool = False,
     ) -> FlowNode:
         """
         Register `function` as a Flow-local node participation.
@@ -238,7 +239,12 @@ class Flow:
 
         `timeout` (Reed 3) is the time limit, in seconds, of a task of an
         `async def` node; it is refused for a def node, which cannot be
-        interrupted (I-10).
+        interrupted (I-10). `require_current` (Reed 3) is the policy of the
+        node as a consumer: by default it fires with the last committed
+        values of its inputs, even if no longer current; with True it waits
+        while a task upstream of it is unfinished, and fires with current,
+        consistent inputs. Availability is not affected: the previous values
+        stay readable in snapshots either way.
 
         `trigger_policy` and `on_output` are keyword-only: this is what
         makes `flow.add(my_node, callback, policy)` a `TypeError` rather
@@ -295,6 +301,7 @@ class Flow:
             trigger_policy=trigger_policy,
             on_output=on_output,
             timeout=timeout,
+            require_current=require_current,
         )
 
         self._dependency_graph.register(flow_node)
