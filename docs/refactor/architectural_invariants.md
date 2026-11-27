@@ -160,3 +160,24 @@ contract"); the column State says where each invariant is implemented and tested
 | I-18 | Every admitted push gets a submission number, increasing within the session; every event it causes carries that number. `push` returns only `True` or `False`. | New | Stage 1 |
 | I-19 | Each call of `feed` and `push` is atomic. The staged values are shared by all threads; Reed does not isolate the staging of one thread from that of another. | 40, made explicit across threads | Stage 1 |
 | I-20 | Under preserve all, the results of a node are committed in the order of its firings; failure, cancellation and time limit advance that order. | New | Stage 3 |
+
+### Decisions taken to implement stages 2 to 4 (provisional, for review)
+
+These points were open in the contract. They were taken during the
+implementation, within what the contract says, and are recorded here so that
+they can be reviewed and changed.
+
+- **Order under preserve all, for a node reached by inputs of different
+  policies (I-20).** Every firing of a node and instance gets a number, and
+  its results are committed in that order, whatever the policy of the input
+  that triggered it. The policy of an input decides only admission (refuse,
+  merge) and cancellation. A newer firing cancels an older task of the same
+  node and instance only when both were triggered by inputs declared latest
+  wins; a task triggered by a preserve-all input is never cancelled by a
+  newer firing (only by its time limit or by close()).
+- **A def node has no WAITING state of its own.** WAITING is reported for the
+  nodes downstream of a running task. A def node runs inline inside one
+  propagation, so the nodes after it are not reported as waiting.
+- **Siblings of a failing worker.** When a superstep fails, the node that
+  raised becomes FAILED and the other nodes that ran in that superstep become
+  CANCELLED: their results were rolled back with it.
