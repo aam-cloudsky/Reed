@@ -15,13 +15,13 @@ each piece of the dispatch step this slice adds to `Session.push()`:
       normally (no dispatch attempted, no error);
     - a synchronous `on_output` runs inline, immediately after commit,
       and receives the domain value (not the `ArtifactRecord`);
-    - an async `on_output`'s coroutine is queued rather than awaited
-      inside `push()`, and is only driven to completion by an
-      explicit `session.wait_for_callbacks()` call;
+    - an async `on_output` is run to its end by the dispatcher of
+      notifications (Reed 3; it was driven by `wait_for_callbacks()` in
+      Reed 2, which is removed);
     - a synchronous callback failure is isolated into
       `session.callback_failures` without affecting the committed record;
-    - an async callback failure raised during `wait_for_callbacks()` is
-      isolated into `session.callback_failures` the same way;
+    - an async callback failure is isolated into
+      `session.callback_failures` the same way;
     - `ArtifactRepository.get(domain_type)` is a thin, additive alias for
       `ArtifactRepository.get_artifact_record(domain_type)`.
 
@@ -85,14 +85,17 @@ def test_sync_on_output_runs_inline_and_receives_domain_value():
     session.feed(Measurement(4))
     push_and_settle(session)
 
-    # No wait_for_callbacks() needed -- the sync callback already ran
-    # inline, before push() returned.
+    # Reed 3: the callback ran on the dispatcher before the quiescence
+    # that push_and_settle waits for was delivered.
     assert len(observed) == 1
     assert observed[0] is session.repository.get(Estimate).value
     assert session.callback_failures == []
 
 
-def test_async_on_output_coroutine_is_not_awaited_before_wait_for_callbacks():
+def test_async_on_output_is_run_to_its_end_by_the_dispatcher():
+    """Reed 3 (I-8): an async on_output no longer waits for
+    wait_for_callbacks() (removed); the dispatcher runs it to its end, in
+    order, before the notifications after it."""
     from reed import Flow
 
     observed: list[int] = []
@@ -109,12 +112,6 @@ def test_async_on_output_coroutine_is_not_awaited_before_wait_for_callbacks():
 
     session.feed(Measurement(6))
     push_and_settle(session)
-
-    # push() itself stays synchronous; the coroutine has not run
-    # yet.
-    assert observed == []
-
-    session.wait_for_callbacks()
 
     assert observed == [6]
     assert session.callback_failures == []
@@ -144,7 +141,7 @@ def test_sync_callback_failure_is_isolated_and_does_not_undo_commit():
     assert isinstance(session.callback_failures[0], RuntimeError)
 
 
-def test_async_callback_failure_is_isolated_via_wait_for_callbacks():
+def test_async_callback_failure_is_isolated():
     from reed import Flow
 
     def estimate(measurement: Measurement) -> Estimate:
@@ -159,32 +156,10 @@ def test_async_callback_failure_is_isolated_via_wait_for_callbacks():
 
     session.feed(Measurement(13))
     push_and_settle(session)
-    assert session.callback_failures == []  # not yet observed -- not awaited
-
-    session.wait_for_callbacks()
 
     assert session.repository.get(Estimate).value.value == 13
     assert len(session.callback_failures) == 1
     assert isinstance(session.callback_failures[0], RuntimeError)
-
-
-def test_wait_for_callbacks_is_a_no_op_when_nothing_is_pending():
-    from reed import Flow
-
-    def estimate(measurement: Measurement) -> Estimate:
-        return Estimate(measurement.value)
-
-    flow = Flow()
-    flow.add(estimate)
-    session = flow.session()
-
-    session.feed(Measurement(1))
-    push_and_settle(session)
-
-    # Should not raise even though no async on_output was ever declared.
-    session.wait_for_callbacks()
-
-    assert session.callback_failures == []
 
 
 def test_artifact_repository_get_is_an_additive_alias_for_get_artifact_record():

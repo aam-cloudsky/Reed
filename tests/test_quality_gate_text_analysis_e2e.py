@@ -13,8 +13,8 @@ correctly preserved and updated across repeated feed()+push() cycles.
 
 Domain types and node functions are duplicated here rather than imported
 from `examples/text_analysis_pipeline.py`. That module is a standalone
-script (its `__main__` block itself calls `session.feed`/`session.push` twice and
-`session.wait_for_callbacks()`); importing it would either execute that
+script (its `__main__` block itself calls `session.feed`/`session.push`
+twice); importing it would either execute that
 script body as an import-time side effect or require guarding it behind
 an `if __name__ == "__main__"` re-check that adds indirection for no
 benefit. Duplicating the small, stable domain/node definitions keeps
@@ -29,8 +29,8 @@ IMPORTANT -- Test Integrity / anti-regression intent: this test calls
 as there are external inputs (once in the single-feed test, twice in
 the second test) and never anything else that advances execution. It
 reads `session.repository.get(...)` / `session.node_session(...)` ONLY in final
-assertions, after the pipeline has already run to completion via
-`session.wait_for_callbacks()`. If a future regression reintroduces a need
+assertions, after the pipeline has already run to completion (Reed 3:
+`push_and_settle` waits for the quiescence that follows the push). If a future regression reintroduces a need
 for manual republication or manual intermediate retrieval to make the
 graph progress (e.g. merge or build_report failing to fire
 automatically), the intermediate artifacts asserted here (Report,
@@ -167,7 +167,6 @@ def test_quality_gate_single_publish_propagates_end_to_end_without_manual_republ
         RawText(text="Python type annotations make reactive graphs elegant.")
     )
     push_and_settle(session)
-    session.wait_for_callbacks()
 
     # Observation-only reads below -- the pipeline has already completed.
     report = session.repository.get(Report).value
@@ -198,7 +197,6 @@ def test_quality_gate_second_publish_updates_memory_and_preserves_last_output():
         RawText(text="Reed should propagate artifacts automatically.")
     )
     push_and_settle(session)
-    session.wait_for_callbacks()
 
     # Observation-only reads below -- both feed()+push() cycles have already
     # completed; nothing here re-drives the pipeline.
@@ -251,7 +249,6 @@ def test_quality_gate_merge_requires_both_inputs_before_firing():
 
     session.feed(RawText(text="hello world"))
     push_and_settle(session)
-    session.wait_for_callbacks()
 
     # merge must have fired exactly once per feed()+push() -- proving genuine
     # dependency-state gating (both Statistics and ContainsPython fresh)
@@ -272,6 +269,5 @@ def test_quality_gate_no_callback_failures():
         RawText(text="Reed should propagate artifacts automatically.")
     )
     push_and_settle(session)
-    session.wait_for_callbacks()
 
     assert session.callback_failures == []

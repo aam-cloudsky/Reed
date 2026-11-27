@@ -26,7 +26,6 @@ def _session():
     return flow.session(observability="silent")
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S6")
 def test_i7_notifications_follow_the_order_of_the_commits():
     session = _session()
     seen: list[int] = []
@@ -40,7 +39,6 @@ def test_i7_notifications_follow_the_order_of_the_commits():
     assert len(commits) == 30
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S6")
 def test_i7_a_subscriber_sees_only_the_commits_after_it_subscribed():
     session = _session()
     session.feed(A(1))
@@ -52,7 +50,6 @@ def test_i7_a_subscriber_sees_only_the_commits_after_it_subscribed():
     assert seen == [B(2)]
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S6")
 def test_i8_a_slow_callback_does_not_delay_the_next_propagation():
     session = _session()
     release = threading.Event()
@@ -80,7 +77,6 @@ def test_i8_a_slow_callback_does_not_delay_the_next_propagation():
     assert elapsed < 1.0
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S6")
 def test_i8_a_callback_may_push_and_that_makes_a_new_event():
     flow = Flow()
     flow.add(node, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED)
@@ -104,7 +100,6 @@ def test_i8_a_callback_may_push_and_that_makes_a_new_event():
     assert seen == [1, 2, 3]
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S6")
 def test_i8_an_exception_in_a_callback_is_recorded_and_delivery_goes_on():
     session = _session()
     seen: list[int] = []
@@ -136,7 +131,6 @@ def test_i8_on_output_is_delivered_by_the_dispatcher_in_order():
     assert seen == list(range(10))
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S6")
 def test_i8_an_async_callback_runs_to_its_end_in_order():
     import asyncio
 

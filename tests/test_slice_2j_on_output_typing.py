@@ -83,11 +83,11 @@ def test_publish_with_no_on_output_declared_still_commits_normally():
     assert session.callback_failures == []
 
 
-def test_async_on_output_still_dispatches_via_wait_for_callbacks():
+def test_async_on_output_still_dispatches():
     """Runtime-behavior-preservation: same shape as Slice 2F's async
-    dispatch test -- an async on_output is still only driven by an
-    explicit `wait_for_callbacks()` call, unaffected by the typing
-    change."""
+    dispatch test -- an async on_output is run to its end by the
+    dispatcher (Reed 3; it was driven by `wait_for_callbacks()` in Reed 2),
+    unaffected by the typing change."""
     from reed import Flow
 
     observed: list[int] = []
@@ -104,9 +104,6 @@ def test_async_on_output_still_dispatches_via_wait_for_callbacks():
 
     session.feed(Measurement(6))
     push_and_settle(session)
-    assert observed == []
-
-    session.wait_for_callbacks()
 
     assert observed == [6]
     assert session.callback_failures == []

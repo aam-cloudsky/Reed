@@ -47,7 +47,6 @@ class Y:
     value: int
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S6")
 def test_i19_values_fed_and_pushed_from_two_threads_are_never_lost():
     flow = Flow()
     session = flow.session(observability="silent")

@@ -23,7 +23,6 @@ def _session():
     return flow.session(observability="silent")
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S6")
 def test_two_pushes_of_the_same_type_are_two_propagations():
     session = _session()
     seen: list[B] = []
@@ -35,7 +34,6 @@ def test_two_pushes_of_the_same_type_are_two_propagations():
     assert seen == [B(1), B(2)]
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S6")
 def test_two_feeds_before_one_push_are_one_event():
     session = _session()
     seen: list[B] = []

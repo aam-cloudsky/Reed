@@ -273,7 +273,6 @@ def test_async_on_output_is_supported_after_commit():
 
     session.feed(Measurement(5))
     push_and_settle(session)
-    session.wait_for_callbacks()
 
     assert observed == [5]
 

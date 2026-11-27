@@ -206,7 +206,6 @@ class Session:
             self._recording_store = CSVRecordingStore(run_dir / "recordings.csv")
             self._provenance_store = CSVProvenanceStore(run_dir / "provenance.csv")
         self.callback_failures: list[BaseException] = []
-        self._pending_callback_coroutines: list[Any] = []
         # Slice 2I: per-(Session, FlowNode) join-state bookkeeping for the
         # cascade's TriggerPolicy eligibility check -- see module
         # docstring's "Multi-input joins" section. `_last_known_values`
@@ -260,6 +259,7 @@ class Session:
         self._reported_error: BaseException | None = None
         self._subscribe_lock = threading.Lock()
         self._state_subscribers: tuple[Callable[[StateChange], object], ...] = ()
+        self._change_subscribers: dict[type, tuple[Callable[[Any], object], ...]] = {}
 
         # Milestone O7, Slice O7d: the terminal presentation layer is a
         # pure *consumer* of the identity/trace/recording data above --
@@ -517,9 +517,7 @@ class Session:
         self._record_trace_event("node_finished", identity)
         self._emit_generated_provenance_event(record, identity)
 
-        producer_node = self._flow.dependency_graph.producer_of(domain_type)
-        if producer_node is not None:
-            self._dispatch_on_output(producer_node, record.value)
+        self._notify_commit(record.value)
 
     def feed_instances(self, values: "Mapping[InstanceKey, object]") -> None:
         """
@@ -575,9 +573,7 @@ class Session:
         self._record_trace_event("node_finished", identity)
         self._emit_generated_provenance_event(record, identity, instance=instance)
 
-        producer_node = self._flow.dependency_graph.producer_of(domain_type)
-        if producer_node is not None:
-            self._dispatch_on_output(producer_node, record.value)
+        self._notify_commit(record.value)
 
     def push(self) -> bool:
         """
@@ -1357,7 +1353,7 @@ class Session:
             domain_type = type(record.value)
             for consumer in graph.ordered_consumers_of(domain_type):
                 self._record_input(consumer, domain_type, record.value, instance=firing.instance)
-            self._dispatch_on_output(firing.flow_node, record.value)
+            self._notify_commit(record.value, producer=firing.flow_node)
 
     @staticmethod
     def _artifact_id(domain_type: type) -> str:
@@ -1653,68 +1649,49 @@ class Session:
         self._record_session_trace("failed", self._current_submission, flow_node.node_id)
         self._set_node_state(flow_node, NodeState.FAILED, error=exc)
 
-    def _dispatch_on_output(self, flow_node: "FlowNode", domain_value: object) -> None:
+    def on_change(self, domain_type: type, fn: "Callable[[Any], object]") -> None:
         """
-        Invoke `flow_node`'s declared `on_output` callback with
-        `domain_value`, strictly after `NodeSession.commit(...)` has
-        already succeeded (Slice 2F; architectural_invariants.md #21,
-        #22, #23).
+        Subscribe `fn` to the commits of `domain_type` (Reed 3; the contract,
+        Section 3; I-7, I-8).
 
-        A synchronous `on_output` is invoked inline, inside a
-        try/except; any raised exception is caught and appended to
-        `self.callback_failures` rather than propagating out of
-        `push()` or being silently swallowed. An async
-        `on_output` (detected via `inspect.iscoroutinefunction`) is
-        not awaited here -- calling it only produces a coroutine
-        object, which is queued onto `self._pending_callback_coroutines`
-        for `.wait_for_callbacks()` to drain. Either way, nothing here
-        can undo or affect the already-committed `ArtifactRecord` or
-        repository state -- this method only observes a commit that
-        has already happened.
+        `fn(value)` is called once for each commit of `domain_type` made
+        after the subscription -- an external value applied by a push or a
+        value returned by its producer, of any instance -- in the order of
+        the commits, with the domain value. Calls are made by the dispatcher
+        of notifications, one at a time, outside the path of propagation: a
+        slow `fn` delays only the notifications after it, never the queue
+        of events. An `async def` `fn` is run to its end before the next
+        notification. An exception raised by `fn` is appended to
+        `callback_failures` and delivery goes on. `fn` may call feed and
+        push: that only submits new events.
         """
-        on_output = flow_node.on_output
-        if on_output is None:
-            return
+        with self._subscribe_lock:
+            current = self._change_subscribers.get(domain_type, ())
+            self._change_subscribers = {
+                **self._change_subscribers,
+                domain_type: (*current, fn),
+            }
 
-        if inspect.iscoroutinefunction(on_output):
-            self._pending_callback_coroutines.append(on_output(domain_value))
-            return
-
-        try:
-            on_output(domain_value)
-        except BaseException as exc:  # noqa: BLE001 -- isolate any callback failure
-            self.callback_failures.append(exc)
-
-    def wait_for_callbacks(self) -> None:
+    def _notify_commit(self, value: object, *, producer: "FlowNode | None" = None) -> None:
         """
-        Drain every pending async `on_output` coroutine queued by
-        `._dispatch_on_output(...)` to completion (Slice 2F).
+        Queue the notifications of one commit, strictly after it (Slice 2F;
+        architectural_invariants.md #21-#23; Reed 3, I-7, I-8): first the
+        `on_output` declared with the producer of the type, then every
+        subscriber of `on_change` for the type, in the order of subscription.
+        Nothing here runs a callback: the dispatcher does, on its own thread,
+        so nothing a callback does can affect the commit or delay the queue.
 
-        Uses `asyncio.run` over an internal `asyncio.gather` as a
-        bounded, synchronous driver -- not an always-on background
-        event loop or thread pool (non-goals.md, "Execution
-        Infrastructure Exposure"): once this method returns, nothing
-        it started keeps running. Each pending coroutine's exception,
-        if any, is isolated into `self.callback_failures` the same
-        way a synchronous callback's exception is -- it never
-        propagates out of this method and never affects any
-        already-committed `ArtifactRecord` or repository state.
+        For an external value (`producer=None`), the `on_output` of the
+        declared producer of the type, if any, is notified as well, as in
+        Reed 2.
         """
-        if not self._pending_callback_coroutines:
-            return
-
-        pending, self._pending_callback_coroutines = (
-            self._pending_callback_coroutines,
-            [],
-        )
-
-        async def _drain() -> None:
-            results = await asyncio.gather(*pending, return_exceptions=True)
-            for result in results:
-                if isinstance(result, BaseException):
-                    self.callback_failures.append(result)
-
-        asyncio.run(_drain())
+        domain_type = type(value)
+        if producer is None:
+            producer = self._flow.dependency_graph.producer_of(domain_type)
+        if producer is not None and producer.on_output is not None:
+            self._dispatcher.post(producer.on_output, value)
+        for subscriber in self._change_subscribers.get(domain_type, ()):
+            self._dispatcher.post(subscriber, value)
 
     def close(self) -> None:
         """
