@@ -57,6 +57,8 @@ Explicitly out of scope (this slice and 1E):
 
 from __future__ import annotations
 
+import inspect
+
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -88,6 +90,11 @@ class FlowNode:
     # value)`, never prospectively declared by the Flow -- see that
     # module's docstring. `FlowNode` no longer carries any
     # Instrument-related field at all.
+
+    @property
+    def is_async(self) -> bool:
+        """Whether the node is an `async def` function, run as a task (Reed 3)."""
+        return inspect.iscoroutinefunction(self.definition.function)
 
     @property
     def consumed_artifacts(self) -> tuple[ArtifactDescriptor, ...]:

@@ -22,7 +22,6 @@ from support.settle import push_and_settle, settle
 ANY = TriggerPolicy.ANY_INPUT_CHANGED
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S10")
 def test_i13_an_async_def_node_with_node_context_is_refused():
     @dataclass
     class Memory:
@@ -35,7 +34,6 @@ def test_i13_an_async_def_node_with_node_context_is_refused():
         Flow().add(remembering)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S10")
 def test_an_async_def_node_is_accepted():
     async def remote(a: A) -> B:
         return B(a.value)

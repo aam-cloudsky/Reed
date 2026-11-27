@@ -141,12 +141,13 @@ def test_missing_return_annotation_is_rejected():
         parse(invalid)
 
 
-def test_async_node_function_is_rejected():
-    async def invalid(measurement: Measurement) -> Estimate:
+def test_async_node_function_is_accepted():
+    """Reed 3: an async def node is accepted (it was rejected in Reed 2)."""
+
+    async def remote(measurement: Measurement) -> Estimate:
         return Estimate(measurement.value)
 
-    with pytest.raises(TypeError, match="cannot be async"):
-        parse(invalid)
+    assert parse(remote).produced_type is Estimate
 
 
 def test_variadic_parameters_are_rejected():
