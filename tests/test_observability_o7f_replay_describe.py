@@ -14,6 +14,7 @@ the current describe_flow/describe_instruments_manifest contract).
 """
 
 from __future__ import annotations
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -44,7 +45,7 @@ def test_replay_groups_rows_by_node_execution_id_not_bare_execution_seq(tmp_path
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     table = render_replay_table(run_dir)

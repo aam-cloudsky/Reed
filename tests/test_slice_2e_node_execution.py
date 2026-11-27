@@ -30,6 +30,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -62,7 +63,9 @@ def test_publish_fires_the_matching_node_and_returns_its_output():
     flow.add(estimate)
     session = flow.session()
 
-    snapshot = session.invoke(Measurement(5))
+    session.feed(Measurement(5))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[Estimate]
 
     assert isinstance(result, Estimate)
@@ -81,7 +84,7 @@ def test_publish_commits_an_artifact_record_into_session_repository():
     session = flow.session()
 
     session.feed(Measurement(7))
-    session.push()
+    push_and_settle(session)
 
     committed = session.repository.get_artifact_record(Estimate)
     assert isinstance(committed, ArtifactRecord)
@@ -105,7 +108,7 @@ def test_node_session_last_output_updates_after_publish():
     assert session.node_session(track).last_output is None
 
     session.feed(Measurement(4))
-    session.push()
+    push_and_settle(session)
 
     assert session.node_session(track).last_output.value == 4
 
@@ -128,7 +131,7 @@ def test_publish_passes_node_context_when_node_declares_one():
     session = flow.session()
 
     session.feed(Measurement(6))
-    session.push()
+    push_and_settle(session)
 
     assert len(seen_memory) == 1
     assert seen_memory[0].previous_confidence == 0.6
@@ -147,7 +150,9 @@ def test_publish_completes_without_firing_when_no_flow_node_consumes_the_publish
     session = flow.session()
 
     published = OtherMeasurement(1)
-    snapshot = session.invoke(published)
+    session.feed(published)
+    push_and_settle(session)
+    snapshot = session.snapshot()
 
     assert snapshot[OtherMeasurement] is published
 
@@ -172,7 +177,7 @@ def test_publish_fires_all_consumers_when_more_than_one_flow_node_consumes_the_p
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     assert [m.value for m in fired_a] == [1]
     assert [m.value for m in fired_b] == [1]

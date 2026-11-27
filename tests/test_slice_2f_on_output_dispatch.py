@@ -33,6 +33,7 @@ the SliceContract's stop_conditions) and are not tested here.
 from __future__ import annotations
 
 import pytest
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -55,7 +56,9 @@ def test_publish_with_no_on_output_declared_still_commits_normally():
     flow.add(estimate)
     session = flow.session()
 
-    snapshot = session.invoke(Measurement(9))
+    session.feed(Measurement(9))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[Estimate]
 
     assert isinstance(result, Estimate)
@@ -80,7 +83,7 @@ def test_sync_on_output_runs_inline_and_receives_domain_value():
     session = flow.session()
 
     session.feed(Measurement(4))
-    session.push()
+    push_and_settle(session)
 
     # No wait_for_callbacks() needed -- the sync callback already ran
     # inline, before push() returned.
@@ -105,7 +108,7 @@ def test_async_on_output_coroutine_is_not_awaited_before_wait_for_callbacks():
     session = flow.session()
 
     session.feed(Measurement(6))
-    session.push()
+    push_and_settle(session)
 
     # push() itself stays synchronous; the coroutine has not run
     # yet.
@@ -130,7 +133,9 @@ def test_sync_callback_failure_is_isolated_and_does_not_undo_commit():
     flow.add(estimate, on_output=on_output)
     session = flow.session()
 
-    snapshot = session.invoke(Measurement(11))
+    session.feed(Measurement(11))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[Estimate]
 
     assert result.value == 11
@@ -153,7 +158,7 @@ def test_async_callback_failure_is_isolated_via_wait_for_callbacks():
     session = flow.session()
 
     session.feed(Measurement(13))
-    session.push()
+    push_and_settle(session)
     assert session.callback_failures == []  # not yet observed -- not awaited
 
     session.wait_for_callbacks()
@@ -174,7 +179,7 @@ def test_wait_for_callbacks_is_a_no_op_when_nothing_is_pending():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     # Should not raise even though no async on_output was ever declared.
     session.wait_for_callbacks()

@@ -15,6 +15,7 @@ Covers docs/observability_design.md Section 11.1:
 from __future__ import annotations
 
 import pytest
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -43,7 +44,7 @@ def test_firing_records_started_then_finished_events():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     events = session.trace.events
     # feed()'s own commit of the externally supplied Measurement also
@@ -65,7 +66,7 @@ def test_trace_events_carry_identity_fields():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     for event in session.trace.events:
         assert event.execution_id == session.execution_id
@@ -88,7 +89,7 @@ def test_trace_is_populated_with_no_storage_root_configured():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     assert session.recording_store is None
     assert session.provenance_store is None

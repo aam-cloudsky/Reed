@@ -24,6 +24,7 @@ import json
 from dataclasses import dataclass
 
 import pytest
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -66,7 +67,7 @@ def test_no_storage_root_means_in_memory_only(tmp_path):
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     assert session.recording_store is None
     assert session.provenance_store is None
@@ -80,7 +81,7 @@ def test_storage_root_creates_expected_files(tmp_path):
     session = flow.session(storage_root=str(root))
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     assert (run_dir / "recordings.csv").exists()
@@ -97,9 +98,9 @@ def test_recordings_csv_has_documented_columns_and_one_row_per_record(tmp_path):
     session = flow.session(storage_root=str(root))
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     with open(run_dir / "recordings.csv", newline="", encoding="utf-8") as handle:
@@ -131,7 +132,7 @@ def test_manifest_json_has_schema_version_and_file_index(tmp_path):
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     manifest = json.loads(
         (root / "runs" / session.execution_id / "manifest.json").read_text()
@@ -151,7 +152,7 @@ def test_instruments_json_merges_on_discovery_and_is_stable_once_known(tmp_path)
 
     first_session = flow.session(storage_root=str(root))
     first_session.feed(Measurement(1))
-    first_session.push()
+    push_and_settle(first_session)
 
     instruments_path = root / "flows" / flow.flow_id / "instruments.json"
     original_mtime = instruments_path.stat().st_mtime_ns
@@ -159,7 +160,7 @@ def test_instruments_json_merges_on_discovery_and_is_stable_once_known(tmp_path)
 
     second_session = flow.session(storage_root=str(root))
     second_session.feed(Measurement(2))
-    second_session.push()
+    push_and_settle(second_session)
 
     assert instruments_path.stat().st_mtime_ns == original_mtime
     assert instruments_path.read_text() == original_content

@@ -25,6 +25,7 @@ import threading
 import time
 
 from reed import Flow, NodeContext, TriggerPolicy
+from support.settle import push_and_settle, settle
 
 
 class _Memory:
@@ -92,7 +93,7 @@ def test_lock_is_held_during_the_node_function_call_and_released_after():
     assert not node_session.firing_lock.locked()
 
     session.feed(_Input(1))
-    session.push()
+    push_and_settle(session)
 
     assert held_during_call == [True]
     assert not node_session.firing_lock.locked()
@@ -130,5 +131,6 @@ def test_two_firings_of_the_same_stateful_node_session_cannot_overlap_under_real
         thread.start()
     for thread in threads:
         thread.join()
+    settle(session)
 
     assert max_active == 1

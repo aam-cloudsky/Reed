@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import pytest
 
 from reed import Flow, NodeContext
+from support.settle import push_and_settle
 
 
 @dataclass(frozen=True)
@@ -56,12 +57,12 @@ def test_memory_of_a_sibling_worker_is_restored_when_the_superstep_fails():
 
     session.feed(Tick(1))
     with pytest.raises(ValueError):
-        session.push()
+        push_and_settle(session)
     assert session.snapshot().get(Count) is None
 
     fail["on"] = False
     session.feed(Tick(1))
-    session.push()
+    push_and_settle(session)
 
     assert session.snapshot().get(Count) == Count(1)
 
@@ -69,8 +70,10 @@ def test_memory_of_a_sibling_worker_is_restored_when_the_superstep_fails():
 def test_memory_after_a_successful_superstep_is_kept():
     session = _flow({"on": False}).session(observability="silent")
 
-    session.invoke(Tick(1))
-    session.invoke(Tick(2))
+    session.feed(Tick(1))
+    push_and_settle(session)
+    session.feed(Tick(2))
+    push_and_settle(session)
 
     assert session.snapshot().get(Count) == Count(2)
 
@@ -91,9 +94,9 @@ def test_memory_of_the_failing_worker_is_restored():
 
     session.feed(Tick(1))
     with pytest.raises(ValueError):
-        session.push()
+        push_and_settle(session)
     session.feed(Tick(1))
-    session.push()
+    push_and_settle(session)
 
     assert session.snapshot().get(Count) == Count(1)
 
@@ -110,8 +113,9 @@ def test_memory_that_cannot_be_copied_raises_a_clear_type_error():
     flow = Flow()
     flow.add(node)
     session = flow.session(observability="silent")
-    session.invoke(Tick(1))  # memory is created on the first firing
+    session.feed(Tick(1))  # memory is created on the first firing
+    push_and_settle(session)
 
     session.feed(Tick(2))
     with pytest.raises(TypeError, match="deepcopy"):
-        session.push()
+        push_and_settle(session)

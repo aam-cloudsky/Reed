@@ -26,6 +26,7 @@ from __future__ import annotations
 from rich.console import Console
 
 from reed import Flow, NodeContext
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -54,7 +55,7 @@ def _console_output(flow, observability, publish_value) -> str:
     session = flow.session()
     session._presenter = presenter
     session.feed(publish_value)
-    session.push()
+    push_and_settle(session)
     return console.export_text()
 
 
@@ -140,11 +141,11 @@ def test_repeated_publication_shows_artifact_versions():
     session = flow.session()
     session._presenter = presenter
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
     session.feed(Measurement(3))
-    session.push()
+    push_and_settle(session)
 
     output = console.export_text()
     assert "Estimate@v1" in output
@@ -221,7 +222,9 @@ def test_broken_composite_sub_presenter_does_not_affect_others_or_computation():
     session = flow.session(observability="silent")
     session._presenter = composite
 
-    snapshot = session.invoke(Measurement(4))
+    session.feed(Measurement(4))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[Estimate]
 
     assert isinstance(result, Estimate)
@@ -249,7 +252,7 @@ def test_error_remains_visible_and_broken_renderer_cannot_break_execution():
 
     with pytest.raises(ValueError, match="node failure"):
         session.feed(Measurement(1))
-        session.push()
+        push_and_settle(session)
 
 
 # ---------------------------------------------------------------------------
@@ -267,7 +270,7 @@ def test_structured_log_presenter_emits_stable_field_events():
     session = flow.session(observability="silent")
     session._presenter = sink_presenter
     session.feed(Measurement(3))
-    session.push()
+    push_and_settle(session)
 
     event_names = {e["event"] for e in events}
     assert "node_started" in event_names
@@ -308,7 +311,7 @@ def test_structured_log_presenter_reports_errors_with_error_severity():
 
     try:
         session.feed(Measurement(1))
-        session.push()
+        push_and_settle(session)
     except RuntimeError:
         pass
 
@@ -325,7 +328,9 @@ def test_detail_level_never_changes_computation():
     for mode in ("silent", "errors", "progress", "instruments", "nodes", "propagation", "verbose"):
         flow = _single_hop_flow()
         session = flow.session(observability=mode)
-        snapshot = session.invoke(Measurement(7))
+        session.feed(Measurement(7))
+        push_and_settle(session)
+        snapshot = session.snapshot()
         results[mode] = snapshot[Estimate].value
 
     assert len(set(results.values())) == 1
@@ -344,6 +349,6 @@ def test_composite_presenter_lets_structured_logging_run_even_when_terminal_is_s
     session = flow.session(observability="silent")
     session._presenter = composite
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
 
     assert any(e["event"] == "artifact_generated" for e in events)

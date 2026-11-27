@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from reed import Flow, TriggerPolicy
 from reed.execution.instance_key import InstanceKey
+from support.settle import push_and_settle
 
 
 @dataclass
@@ -52,7 +53,7 @@ def test_node_fires_once_per_known_instance():
             InstanceKey(key="B"): AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     assert sorted(calls) == [100.0, 200.0]
 
@@ -68,7 +69,7 @@ def test_each_instance_firing_commits_to_its_own_repository_slot():
             InstanceKey(key="B"): AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     obs_a = session.repository.get_artifact_record(
         Observation, instance=InstanceKey(key="A")
@@ -98,7 +99,7 @@ def test_all_inputs_changed_eligibility_is_evaluated_per_instance():
     session.feed_instances({InstanceKey(key="A"): AircraftState(altitude=1.0)})
     session.feed_instances({InstanceKey(key="A"): Observation(altitude=2.0)})
     session.feed_instances({InstanceKey(key="B"): AircraftState(altitude=3.0)})
-    session.push()
+    push_and_settle(session)
 
     assert calls == [(1.0, 2.0)]
 
@@ -120,7 +121,7 @@ def test_any_input_changed_eligibility_is_evaluated_per_instance():
             InstanceKey(key="B"): AircraftState(altitude=2.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     assert sorted(calls) == [1.0, 2.0]
 
@@ -142,7 +143,7 @@ def test_manual_policy_still_never_fires_via_the_cascade_per_instance():
             InstanceKey(key="B"): AircraftState(altitude=2.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     assert calls == []
 
@@ -162,7 +163,7 @@ def test_cascade_propagates_the_firing_instance_to_downstream_consumers():
             InstanceKey(key="B"): AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     cmd_a = session.repository.get_artifact_record(
         ControlCommand, instance=InstanceKey(key="A")
@@ -192,10 +193,10 @@ def test_second_push_with_no_intervening_feed_is_a_no_op_per_instance():
             InstanceKey(key="B"): AircraftState(altitude=2.0),
         }
     )
-    session.push()
+    push_and_settle(session)
     assert len(calls) == 2
 
-    session.push()
+    push_and_settle(session)
     assert len(calls) == 2
 
 
@@ -211,7 +212,7 @@ def test_singleton_instance_path_is_completely_unaffected():
     session = flow.session()
 
     session.feed(AircraftState(altitude=42.0))
-    session.push()
+    push_and_settle(session)
 
     assert calls == [42.0]
     assert session.repository.get_artifact_record(Observation).value.altitude == 42.0

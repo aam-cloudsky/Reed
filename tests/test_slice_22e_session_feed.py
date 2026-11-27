@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from reed.composition.node.sampled import Sampled
+from support.settle import push_and_settle
 
 
 class RawReading:
@@ -51,7 +52,7 @@ def test_feed_commits_a_versioned_record_with_origin_external():
     session = flow.session()
 
     session.feed(RawReading(1.0))
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
 
     record = session.repository.get_artifact_record(RawReading)
     assert record is not None
@@ -61,7 +62,7 @@ def test_feed_commits_a_versioned_record_with_origin_external():
     assert record.version == ArtifactVersion.initial()
 
     session.feed(RawReading(2.0))
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
     second = session.repository.get_artifact_record(RawReading)
     assert second is record
     assert record.version.number == 2
@@ -136,7 +137,7 @@ def test_feed_may_overwrite_a_type_that_already_has_a_declared_producer():
     session = flow.session()
 
     session.feed(CalibratedReading(99.0))
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
 
     record = session.repository.get_artifact_record(CalibratedReading)
     assert record is not None
@@ -163,7 +164,7 @@ def test_feed_fires_generated_provenance_and_trace_events_and_dispatches_on_outp
     trace_before = len(session.trace.events)
 
     session.feed(CalibratedReading(42.0))
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
 
     assert session._execution_seq_counter == seq_before + 1
 
@@ -185,7 +186,7 @@ def test_fed_record_has_empty_dependencies():
     session = flow.session()
 
     session.feed(RawReading(5.0))
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
 
     record = session.repository.get_artifact_record(RawReading)
     assert record.provenance.dependencies == {}

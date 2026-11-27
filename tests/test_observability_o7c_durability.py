@@ -35,6 +35,7 @@ class Estimate:
 
 
 from reed.observability.instrument import Instrument, InstrumentKind
+from support.settle import push_and_settle
 
 
 class InstrumentA(Instrument[int]):
@@ -83,7 +84,7 @@ def test_multiple_recordings_in_one_firing_fsync_once(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "fsync", counting_fsync)
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     # Three ctx.record(...) calls in one firing must flush as one batch at
     # the NodeExecution durability boundary -- not once per call: that is
@@ -121,7 +122,7 @@ def test_recordings_are_durable_after_a_successful_firing(tmp_path):
     session = flow.session(storage_root=str(root))
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     rows = load_recordings(run_dir)
@@ -154,7 +155,7 @@ def test_recordings_flush_even_when_the_node_raises(tmp_path):
 
     try:
         session.feed(Measurement(1))
-        session.push()
+        push_and_settle(session)
     except RuntimeError:
         pass
 
@@ -185,7 +186,7 @@ def test_no_fsync_when_no_recordings_are_made_in_a_firing(tmp_path, monkeypatch)
     monkeypatch.setattr(os, "fsync", counting_fsync)
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     # No ctx.record(...) calls were made, so no Recording batch is
     # flushed -- the remaining fsyncs are Provenance events (out of this

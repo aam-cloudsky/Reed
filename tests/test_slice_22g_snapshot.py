@@ -29,6 +29,7 @@ import pytest
 from reed import Flow
 from reed.execution.artifact_record import ArtifactRecord
 from reed.execution.snapshot import Snapshot
+from support.settle import push_and_settle
 
 
 class RawReading:
@@ -60,7 +61,7 @@ def test_snapshot_get_returns_value_or_default():
     session = flow.session()
 
     session.feed(RawReading(3.0))
-    session.push()
+    push_and_settle(session)
 
     snapshot = session.snapshot()
 
@@ -84,7 +85,7 @@ def test_snapshot_getitem_raises_key_error_when_absent():
     session = flow.session()
 
     session.feed(RawReading(1.0))
-    session.push()
+    push_and_settle(session)
 
     snapshot = session.snapshot()
 
@@ -107,7 +108,7 @@ def test_snapshot_never_exposes_artifact_record():
     session = flow.session()
 
     session.feed(RawReading(5.0))
-    session.push()
+    push_and_settle(session)
 
     snapshot = session.snapshot()
 
@@ -158,10 +159,10 @@ def test_snapshot_reflects_full_current_repository_state_not_just_last_push():
 
     # Two separate feed()+push() rounds, committing two different types.
     session.feed(Widget(1))
-    session.push()
+    push_and_settle(session)
 
     session.feed(Gadget(2))
-    session.push()
+    push_and_settle(session)
 
     # One snapshot() call, taken after both rounds, sees both -- not just
     # whatever the second (most recent) push() touched.
@@ -187,7 +188,9 @@ def test_invoke_feeds_pushes_and_returns_a_snapshot():
     flow.add(calibrate)
     session = flow.session()
 
-    result = session.invoke(RawReading(9.0))
+    session.feed(RawReading(9.0))
+    push_and_settle(session)
+    result = session.snapshot()
 
     # feed() + push() actually happened: the node fired exactly once.
     assert fired == [9.0]

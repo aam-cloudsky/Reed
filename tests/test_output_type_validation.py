@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import pytest
 
 from reed import Flow, NodeContext
+from support.settle import push_and_settle
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,7 @@ def test_wrong_output_type_raises_and_commits_nothing():
 
     session.feed(A(1))
     with pytest.raises(TypeError, match="wrong.*C.*str"):
-        session.push()
+        push_and_settle(session)
 
     assert session.snapshot().get(str) is None
     assert session.snapshot().get(C) is None
@@ -67,7 +68,8 @@ def test_a_subclass_of_the_declared_type_is_rejected():
     session = flow.session(observability="silent")
 
     with pytest.raises(TypeError, match="SubC"):
-        session.invoke(A(1))
+        session.feed(A(1))
+        push_and_settle(session)
 
 
 def test_generic_output_is_checked_by_its_origin():
@@ -78,7 +80,9 @@ def test_generic_output_is_checked_by_its_origin():
     flow.add(node)
     session = flow.session(observability="silent")
 
-    assert session.invoke(A(3)).get(list) == [3]
+    session.feed(A(3))
+    push_and_settle(session)
+    assert session.snapshot().get(list) == [3]
 
 
 def test_wrong_output_type_restores_node_memory():
@@ -94,6 +98,8 @@ def test_wrong_output_type_restores_node_memory():
 
     session.feed(A(-1))
     with pytest.raises(TypeError):
-        session.push()
+        push_and_settle(session)
 
-    assert session.invoke(A(1)).get(C) == C(1)
+    session.feed(A(1))
+    push_and_settle(session)
+    assert session.snapshot().get(C) == C(1)

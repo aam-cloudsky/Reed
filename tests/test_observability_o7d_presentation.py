@@ -33,6 +33,7 @@ class Estimate:
 
 
 from reed.observability.instrument import Instrument, InstrumentKind
+from support.settle import push_and_settle
 
 
 class Speed(Instrument[int]):
@@ -63,7 +64,7 @@ def _console_output(flow, observability, publish_value=None) -> str:
     session = flow.session()
     session._presenter = presenter  # test-only: swap in a recording console
     session.feed(publish_value or Measurement(1))
-    session.push()
+    push_and_settle(session)
     return console.export_text()
 
 
@@ -99,7 +100,7 @@ def test_errors_only_reports_a_node_error():
 
     with pytest.raises(RuntimeError):
         session.feed(Measurement(1))
-        session.push()
+        push_and_settle(session)
 
     output = console.export_text()
     assert "ERROR" in output
@@ -151,7 +152,9 @@ def test_presentation_choice_does_not_change_execution_semantics():
     for mode in ("silent", "errors", "progress", "instruments", "nodes", "verbose"):
         flow, produce = _make_flow()
         session = flow.session(observability=mode)
-        snapshot = session.invoke(Measurement(7))
+        session.feed(Measurement(7))
+        push_and_settle(session)
+        snapshot = session.snapshot()
         results[mode] = snapshot[Estimate].value
 
     assert len(set(results.values())) == 1
@@ -167,7 +170,7 @@ def test_silent_terminal_does_not_disable_persistence_or_provenance(tmp_path):
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root), observability="silent")
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     from reed.observability.replay import load_provenance, load_recordings
 

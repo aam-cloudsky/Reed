@@ -29,6 +29,7 @@ import pytest
 
 from reed import Collective, Flow, InstanceKey, NodeContext, Sampled, TriggerPolicy
 from reed.observability.storage import CSVProvenanceStore
+from support.settle import push_and_settle
 
 ANY = TriggerPolicy.ANY_INPUT_CHANGED
 ALL = TriggerPolicy.ALL_INPUTS_CHANGED
@@ -91,7 +92,7 @@ def test_diamond_join_fires_once_per_push_with_consistent_inputs(
 
     for version in (1, 2, 3):
         session.feed(Source(version))
-        session.push()
+        push_and_settle(session)
         assert session.snapshot()[Join] == Join(version, version)
 
     assert joins == [(1, 1), (2, 2), (3, 3)]
@@ -151,7 +152,7 @@ def test_layered_graph_fires_each_node_exactly_once_per_push(
     for value in (1, 2, 3):
         fired.clear()
         session.feed(source(value))
-        session.push()
+        push_and_settle(session)
         assert len(fired) == 13
         assert len(set(fired)) == 13
 
@@ -197,13 +198,13 @@ def test_feedback_loop_terminates_and_next_push_reads_fed_back_value(
 
     session.feed(A2(0))
     session.feed(A1(1))
-    session.push()
+    push_and_settle(session)
     assert calls == [("n1", 1, 0), ("n2", 1, 0)]
     assert session.snapshot()[A2] == 10
 
     calls.clear()
     session.feed(A1(5))
-    session.push()
+    push_and_settle(session)
     # n1 reads the A2 produced by n2 in the previous push: the return path
     # is a unit delay.
     assert calls == [("n1", 5, 10), ("n2", 15, 0)]
@@ -243,7 +244,7 @@ def _fan_out_order() -> tuple[str, ...]:
         flow.add(make(name), trigger_policy=ANY)
     session = flow.session(observability="silent")
     session.feed(Fan(1))
-    session.push()
+    push_and_settle(session)
     return tuple(order)
 
 
@@ -320,7 +321,7 @@ def _mixed_policy_run() -> tuple[
     for feeds in rounds:
         for value in feeds:
             session.feed(value)
-        session.push()
+        push_and_settle(session)
         snapshot = session.snapshot()
         state: list[tuple[str, int]] = []
         for name, cls in t.items():
@@ -379,7 +380,7 @@ def test_workers_do_not_see_sibling_outputs_before_the_barrier() -> None:
     holder["session"] = session
 
     session.feed_instances({A: Task(1), B: Task(2), C: Task(3)})
-    session.push()
+    push_and_settle(session)
 
     assert seen_partials == [0, 0, 0]
     assert len(session.repository.get_all_artifact_records(Partial)) == 3
@@ -407,7 +408,7 @@ def test_failing_worker_commits_nothing_from_its_superstep(tmp_path: object) -> 
 
     session.feed_instances({A: Task(1), B: Task(2), C: Task(3)})
     with pytest.raises(RuntimeError, match="worker B failed"):
-        session.push()
+        push_and_settle(session)
 
     assert session.repository.get_all_artifact_records(Partial) == {}
     assert outputs == []
@@ -422,7 +423,7 @@ def test_failing_worker_commits_nothing_from_its_superstep(tmp_path: object) -> 
     # the discarded attempt.
     failing["active"] = False
     last_outputs_seen.clear()
-    session.push()
+    push_and_settle(session)
     assert last_outputs_seen == [None, None, None]
     assert len(session.repository.get_all_artifact_records(Partial)) == 3
 
@@ -444,13 +445,13 @@ def test_collective_fan_in_runs_after_every_worker_of_the_same_push() -> None:
 
     session.feed(Go(1))
     session.feed_instances({A: Task(1), B: Task(2), C: Task(3)})
-    session.push()
+    push_and_settle(session)
     assert received == [(10, 20, 30)]
     assert session.snapshot()[Total] == Total(60, 3)
 
     session.feed(Go(2))
     session.feed_instances({A: Task(4), B: Task(5), C: Task(6)})
-    session.push()
+    push_and_settle(session)
     assert received[-1] == (40, 50, 60)
 
 
@@ -471,7 +472,7 @@ def test_sampled_input_waits_for_its_producer_in_the_same_push() -> None:
     session.feed(Left(0))
     for version in (1, 2):
         session.feed(Source(version))
-        session.push()
+        push_and_settle(session)
     assert reads == [(1, 2), (2, 4)]
 
 
@@ -483,7 +484,7 @@ def test_workers_record_their_own_instance_in_provenance(tmp_path: object) -> No
     flow.add(worker, trigger_policy=ANY)
     session = flow.session(observability="silent", storage_root=str(tmp_path))
     session.feed_instances({A: Task(1), B: Task(2), C: Task(3)})
-    session.push()
+    push_and_settle(session)
 
     store = session.provenance_store
     assert isinstance(store, CSVProvenanceStore)
@@ -524,12 +525,12 @@ def test_fan_in_inside_a_loop_breaks_the_loop_at_the_sampled_edge() -> None:
 
     session.feed(Go(1))
     session.feed_instances({A: Task(1), B: Task(2)})
-    session.push()
+    push_and_settle(session)
     assert received == [(1, 2)]
 
     session.feed(Go(2))
     session.feed_instances({A: Task(10), B: Task(20)})
-    session.push()
+    push_and_settle(session)
     assert received[-1] == (13, 23)
 
 
@@ -580,11 +581,11 @@ def test_node_waiting_on_a_loop_reads_the_loops_new_value() -> None:
     session.feed(QOut(0))
     session.feed(In1(1))
     session.feed(In2(1))
-    session.push()
+    push_and_settle(session)
     log.clear()
     session.feed(In1(2))
     session.feed(In2(2))
-    session.push()
+    push_and_settle(session)
     assert log == [("r", 2, 2)]
 
 
@@ -599,7 +600,7 @@ def test_successful_siblings_of_a_failed_worker_have_finished_trace_events() -> 
     session = flow.session(observability="silent")
     session.feed_instances({A: Task(1), B: Task(2)})
     with pytest.raises(RuntimeError):
-        session.push()
+        push_and_settle(session)
 
     worker_events = [
         event.event_type
@@ -636,7 +637,7 @@ def test_push_from_inside_push_is_rejected() -> None:
     session_holder["session"] = session
 
     session.feed(Source(1))
-    session.push()
+    push_and_settle(session)
     assert joins == [(1, 1)]
     assert len(session.callback_failures) == 1
     assert "in progress" in str(session.callback_failures[0])
@@ -658,8 +659,8 @@ def test_fan_in_with_only_a_collective_input_fires_once_after_the_workers() -> N
     session = flow.session(observability="silent")
 
     session.feed_instances({A: Task(1), B: Task(2), C: Task(3)})
-    session.push()
+    push_and_settle(session)
     assert received == [(10, 20, 30)]
 
-    session.push()
+    push_and_settle(session)
     assert received == [(10, 20, 30)], "nothing new: the fan-in does not fire again"

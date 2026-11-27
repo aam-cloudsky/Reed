@@ -18,6 +18,7 @@ class Estimate:
 
 
 from reed.observability.instrument import Instrument, InstrumentKind
+from support.settle import push_and_settle
 
 
 class Speed(Instrument[int]):
@@ -45,11 +46,11 @@ def test_query_recordings_aggregates_across_separate_executions(tmp_path):
 
     first_session = flow.session(storage_root=str(root))
     first_session.feed(Measurement(1))
-    first_session.push()
+    push_and_settle(first_session)
 
     second_session = flow.session(storage_root=str(root))
     second_session.feed(Measurement(2))
-    second_session.push()
+    push_and_settle(second_session)
 
     rows = query_recordings(root, flow.flow_id)
 
@@ -86,13 +87,13 @@ def test_query_recordings_filters_by_flow_id():
         flow_a.add(produce)
         session_a = flow_a.session(storage_root=str(root))
         session_a.feed(Measurement(1))
-        session_a.push()
+        push_and_settle(session_a)
 
         flow_b = Flow()
         flow_b.add(other_produce)
         session_b = flow_b.session(storage_root=str(root))
         session_b.feed(Measurement(2))
-        session_b.push()
+        push_and_settle(session_b)
 
         rows = query_recordings(root, flow_a.flow_id)
 
@@ -114,7 +115,7 @@ def test_query_recordings_returns_empty_for_unknown_flow_id(tmp_path):
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     rows = query_recordings(root, "nonexistent-flow-id")
     assert rows == []

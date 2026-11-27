@@ -56,6 +56,7 @@ from dataclasses import dataclass
 from reed import Flow
 from reed.execution.instance_key import InstanceKey
 from reed.observability.graph import render_provenance_tree
+from support.settle import push_and_settle
 
 INSTANCE_A = InstanceKey(key="A")
 INSTANCE_B = InstanceKey(key="B")
@@ -86,7 +87,7 @@ def test_snapshot_does_not_crash_for_a_type_committed_only_via_feed_instances():
             INSTANCE_B: AircraftState(altitude=2.0),
         }
     )
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
 
     # Before the fix: AttributeError, 'NoneType' object has no attribute
     # 'value' -- AircraftState is a key in the repository (both A and B
@@ -116,7 +117,9 @@ def test_snapshot_get_and_getitem_are_unaffected_for_a_singleton_only_flow():
     flow.add(calibrate)
     session = flow.session()
 
-    snapshot = session.invoke(AircraftState(altitude=42.0))
+    session.feed(AircraftState(altitude=42.0))
+    push_and_settle(session)
+    snapshot = session.snapshot()
 
     assert snapshot[Observation].altitude == 42.0
     assert snapshot.get(Observation).altitude == 42.0
@@ -133,7 +136,7 @@ def test_snapshot_instance_keyword_reaches_one_specific_instance():
     session.feed_instances(
         {INSTANCE_A: AircraftState(altitude=10.0), INSTANCE_B: AircraftState(altitude=20.0)}
     )
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
     snapshot = session.snapshot()
 
     assert snapshot.get(AircraftState, instance=INSTANCE_A).altitude == 10.0
@@ -154,24 +157,24 @@ def test_broadcast_freshness_expires_after_one_push_under_all_inputs_changed():
 
     session.feed(DeltaT(seconds=1.0))
     session.feed_instances({INSTANCE_A: AircraftState(altitude=100.0)})
-    session.push()
+    push_and_settle(session)
     assert calls == [(100.0, 1.0)]
 
     # No new DeltaT fed at all -- before the fix, this spuriously refired
     # perception on every subsequent per-instance arrival, since the
     # broadcast type's own freshness never expired.
     session.feed_instances({INSTANCE_A: AircraftState(altitude=101.0)})
-    session.push()
+    push_and_settle(session)
     assert calls == [(100.0, 1.0)], "must NOT refire: DeltaT never changed since last firing"
 
     session.feed_instances({INSTANCE_A: AircraftState(altitude=102.0)})
-    session.push()
+    push_and_settle(session)
     assert calls == [(100.0, 1.0)], "must NOT refire on a second stale push() either"
 
     # Re-feeding the broadcast value correctly re-enables firing.
     session.feed(DeltaT(seconds=2.0))
     session.feed_instances({INSTANCE_A: AircraftState(altitude=103.0)})
-    session.push()
+    push_and_settle(session)
     assert calls == [(100.0, 1.0), (103.0, 2.0)]
 
 
@@ -194,7 +197,7 @@ def test_broadcast_freshness_is_not_spent_prematurely_within_one_push_across_ins
     session.feed_instances(
         {INSTANCE_A: AircraftState(altitude=100.0), INSTANCE_B: AircraftState(altitude=200.0)}
     )
-    session.push()
+    push_and_settle(session)
 
     assert sorted(calls) == [(100.0, 1.0), (200.0, 1.0)]
 
@@ -213,7 +216,7 @@ def test_provenance_tree_instance_suffix_survives_rich_markup_escaping(tmp_path)
     session.feed_instances(
         {INSTANCE_A: AircraftState(altitude=1.0), INSTANCE_B: AircraftState(altitude=2.0)}
     )
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     tree = render_provenance_tree(run_dir)

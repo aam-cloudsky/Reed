@@ -35,6 +35,7 @@ from rich.console import Console
 from reed import Collective, Flow, InstanceKey
 from reed.observability.graph import build_provenance_graph, render_provenance_tree
 from reed.observability.replay import load_provenance
+from support.settle import push_and_settle
 
 INSTANCE_A = InstanceKey(key="A")
 INSTANCE_B = InstanceKey(key="B")
@@ -82,7 +83,7 @@ def test_generated_event_carries_the_firing_instances_own_id(tmp_path):
             INSTANCE_B: AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     rows = load_provenance(_run_dir(root, session))
 
@@ -115,7 +116,7 @@ def test_used_event_reports_the_actual_per_instance_dependency_not_the_singleton
             INSTANCE_B: AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     rows = load_provenance(_run_dir(root, session))
 
@@ -152,7 +153,7 @@ def test_used_event_falls_back_to_the_singleton_scoped_broadcast_dependency(tmp_
             INSTANCE_B: AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     rows = load_provenance(_run_dir(root, session))
 
@@ -189,7 +190,7 @@ def test_two_instances_first_commits_do_not_collide_in_the_provenance_graph(tmp_
             INSTANCE_B: AircraftState(altitude=2.0),
         }
     )
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
 
     graph = build_provenance_graph(_run_dir(root, session))
 
@@ -212,7 +213,7 @@ def test_singleton_only_flow_provenance_and_graph_output_is_completely_unaffecte
     session = flow.session(storage_root=str(root))
 
     session.feed(AircraftState(altitude=42.0))
-    session.push()
+    push_and_settle(session)
 
     run_dir = _run_dir(root, session)
     graph = build_provenance_graph(run_dir)
@@ -253,7 +254,7 @@ def test_collective_dependency_is_skipped_by_used_event_emission(tmp_path):
         }
     )
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
 
     rows = load_provenance(_run_dir(root, session))
 
@@ -286,7 +287,7 @@ def test_feed_instances_generated_event_carries_its_own_instance_id(tmp_path):
             INSTANCE_B: AircraftState(altitude=2.0),
         }
     )
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
 
     rows = load_provenance(_run_dir(root, session))
 

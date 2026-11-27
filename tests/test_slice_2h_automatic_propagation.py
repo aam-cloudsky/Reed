@@ -16,6 +16,7 @@ Slice 2I's job.
 from __future__ import annotations
 
 from reed import Flow, NodeContext
+from support.settle import push_and_settle
 
 
 class _A:
@@ -71,7 +72,7 @@ def test_linear_multi_hop_cascade_fires_every_downstream_node():
     session = flow.session()
 
     session.feed(_A(1))
-    session.push()
+    push_and_settle(session)
 
     assert calls == ["to_b", "to_c", "to_d"]
     assert session.node_session(to_b).last_output.value == 2
@@ -98,7 +99,7 @@ def test_fan_out_fires_every_consumer_of_the_same_artifact_type():
     session = flow.session()
 
     session.feed(_A(5))
-    session.push()
+    push_and_settle(session)
 
     assert set(fired) == {"to_b", "to_c"}
     assert session.node_session(to_b).last_output.value == 10
@@ -132,7 +133,7 @@ def test_multi_input_flow_node_fires_once_fully_covered_under_default_all_inputs
     session = flow.session()
 
     session.feed(_A(7))
-    session.push()
+    push_and_settle(session)
 
     assert "to_d" in fired
     assert fired.count("to_d") == 1
@@ -155,7 +156,7 @@ def test_quiescence_terminates_a_finite_cascade_with_no_leftover_queue():
 
     # Must return promptly with the correct terminal state.
     session.feed(_A(3))
-    session.push()
+    push_and_settle(session)
 
     assert session.node_session(to_b).last_output.value == 3
     assert session.node_session(to_c).last_output.value == 3
@@ -183,7 +184,7 @@ def test_cascade_fired_nodes_get_correct_node_session_and_on_output_dispatch():
     session = flow.session()
 
     session.feed(_A(1))
-    session.push()
+    push_and_settle(session)
 
     node_session_b = session.node_session(to_b)
     node_session_c = session.node_session(to_c)
@@ -213,9 +214,9 @@ def test_second_publish_call_re_fires_downstream_nodes_with_new_data():
     session = flow.session()
 
     session.feed(_A(1))
-    session.push()
+    push_and_settle(session)
     session.feed(_A(10))
-    session.push()
+    push_and_settle(session)
 
     assert fire_count == {"to_b": 2, "to_c": 2}
     assert session.node_session(to_b).last_output.value == 11
@@ -238,7 +239,9 @@ def test_invoke_snapshot_reflects_the_directly_fired_nodes_own_committed_value()
     flow.add(to_c)
     session = flow.session()
 
-    snapshot = session.invoke(_A(1))
+    session.feed(_A(1))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[_B]
 
     assert isinstance(result, _B)

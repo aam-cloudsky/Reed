@@ -44,6 +44,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from reed import Flow, NodeContext, TriggerPolicy
+from support.settle import push_and_settle
 
 
 @dataclass(frozen=True)
@@ -165,7 +166,7 @@ def test_quality_gate_single_publish_propagates_end_to_end_without_manual_republ
     session.feed(
         RawText(text="Python type annotations make reactive graphs elegant.")
     )
-    session.push()
+    push_and_settle(session)
     session.wait_for_callbacks()
 
     # Observation-only reads below -- the pipeline has already completed.
@@ -192,11 +193,11 @@ def test_quality_gate_second_publish_updates_memory_and_preserves_last_output():
     session.feed(
         RawText(text="Python type annotations make reactive graphs elegant.")
     )
-    session.push()
+    push_and_settle(session)
     session.feed(
         RawText(text="Reed should propagate artifacts automatically.")
     )
-    session.push()
+    push_and_settle(session)
     session.wait_for_callbacks()
 
     # Observation-only reads below -- both feed()+push() cycles have already
@@ -249,7 +250,7 @@ def test_quality_gate_merge_requires_both_inputs_before_firing():
     session = flow.session()
 
     session.feed(RawText(text="hello world"))
-    session.push()
+    push_and_settle(session)
     session.wait_for_callbacks()
 
     # merge must have fired exactly once per feed()+push() -- proving genuine
@@ -266,11 +267,11 @@ def test_quality_gate_no_callback_failures():
     session.feed(
         RawText(text="Python type annotations make reactive graphs elegant.")
     )
-    session.push()
+    push_and_settle(session)
     session.feed(
         RawText(text="Reed should propagate artifacts automatically.")
     )
-    session.push()
+    push_and_settle(session)
     session.wait_for_callbacks()
 
     assert session.callback_failures == []

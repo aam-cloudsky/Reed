@@ -24,6 +24,7 @@ from typing import Annotated
 
 from reed import Flow, NodeContext, TriggerPolicy
 from reed.composition.node.sampled import Sampled
+from support.settle import push_and_settle
 
 
 class _B:
@@ -57,15 +58,15 @@ def test_sampled_only_publish_never_fires_a_covered_node_all_inputs_changed():
     session = flow.session()
 
     session.feed(_B(1))
-    session.push()  # SAMPLED arrives; not covered (c missing) -> no fire
+    push_and_settle(session)  # SAMPLED arrives; not covered (c missing) -> no fire
     assert fired == []
 
     session.feed(_C(10))
-    session.push()  # TRIGGERING arrives; covered and fresh -> fires
+    push_and_settle(session)  # TRIGGERING arrives; covered and fresh -> fires
     assert fired == ["join"]
 
     session.feed(_B(99))
-    session.push()  # SAMPLED-only re-arrival on an already-covered,
+    push_and_settle(session)  # SAMPLED-only re-arrival on an already-covered,
     # already-fired node -- freshness only tracks TRIGGERING types, so
     # this must not re-fire.
     assert fired == ["join"]
@@ -84,15 +85,15 @@ def test_sampled_only_publish_never_fires_a_covered_node_any_input_changed():
     session = flow.session()
 
     session.feed(_B(1))
-    session.push()  # SAMPLED arrives first; not covered (c missing)
+    push_and_settle(session)  # SAMPLED arrives first; not covered (c missing)
     assert fired == []
 
     session.feed(_C(10))
-    session.push()  # TRIGGERING arrival completes coverage -> fires
+    push_and_settle(session)  # TRIGGERING arrival completes coverage -> fires
     assert fired == ["join"]
 
     session.feed(_B(99))
-    session.push()  # SAMPLED-only arrival on an already-covered,
+    push_and_settle(session)  # SAMPLED-only arrival on an already-covered,
     # already-fired node -- must not fire again even under
     # ANY_INPUT_CHANGED.
     assert fired == ["join"]
@@ -108,9 +109,9 @@ def test_triggering_publish_fires_using_latest_sampled_values_published_before_c
     session = flow.session()
 
     session.feed(_B(7))
-    session.push()  # SAMPLED value published ahead of coverage
+    push_and_settle(session)  # SAMPLED value published ahead of coverage
     session.feed(_C(3))
-    session.push()  # TRIGGERING arrival completes coverage -> fires
+    push_and_settle(session)  # TRIGGERING arrival completes coverage -> fires
 
     assert session.node_session(join).last_output.value == 10
 
@@ -127,17 +128,17 @@ def test_all_inputs_changed_refire_ignores_sampled_freshness_and_only_needs_trig
     session = flow.session()
 
     session.feed(_B(1))
-    session.push()
+    push_and_settle(session)
     session.feed(_C(10))
-    session.push()  # covered, c fresh -> fires (join #1)
+    push_and_settle(session)  # covered, c fresh -> fires (join #1)
     assert fired == ["join"]
 
     session.feed(_B(2))
-    session.push()  # only SAMPLED b changes -- must not refire
+    push_and_settle(session)  # only SAMPLED b changes -- must not refire
     assert fired == ["join"]
 
     session.feed(_C(20))
-    session.push()  # c fresh again -> refires using latest b (2)
+    push_and_settle(session)  # c fresh again -> refires using latest b (2)
     assert fired == ["join", "join"]
     assert session.node_session(join).last_output.value == 2 + 20
 
@@ -151,17 +152,17 @@ def test_any_input_changed_fires_on_triggering_arrival_and_samples_latest_sample
     session = flow.session()
 
     session.feed(_B(1))
-    session.push()
+    push_and_settle(session)
     session.feed(_C(10))
-    session.push()  # fires: b=1, c=10
+    push_and_settle(session)  # fires: b=1, c=10
     assert session.node_session(join).last_output.value == 11
 
     session.feed(_B(100))
-    session.push()  # SAMPLED-only change -- no fire
+    push_and_settle(session)  # SAMPLED-only change -- no fire
     assert session.node_session(join).last_output.value == 11
 
     session.feed(_C(5))
-    session.push()  # TRIGGERING arrival -- fires using latest sampled b=100
+    push_and_settle(session)  # TRIGGERING arrival -- fires using latest sampled b=100
     assert session.node_session(join).last_output.value == 105
 
 
@@ -211,16 +212,16 @@ def test_dirty_from_an_earlier_triggering_feed_fires_once_a_later_sampled_feed_c
     session = flow.session()
 
     session.feed(_C(5))
-    session.push()  # TRIGGERING arrives first; not covered (b missing) -- dirty, does not fire
+    push_and_settle(session)  # TRIGGERING arrives first; not covered (b missing) -- dirty, does not fire
     assert fired == []
 
     session.feed(_B(100))
-    session.push()  # SAMPLED feed completes coverage -- fires now, using the still-dirty earlier TRIGGERING
+    push_and_settle(session)  # SAMPLED feed completes coverage -- fires now, using the still-dirty earlier TRIGGERING
     assert fired == ["join"]
     assert session.node_session(join).last_output.value == 5 + 100
 
     session.feed(_C(7))
-    session.push()  # next TRIGGERING arrival fires again, using latest b=100
+    push_and_settle(session)  # next TRIGGERING arrival fires again, using latest b=100
     assert fired == ["join", "join"]
     assert session.node_session(join).last_output.value == 7 + 100
 
@@ -237,13 +238,13 @@ def test_manual_policy_with_sampled_inputs_is_still_never_auto_fired():
     session = flow.session()
 
     session.feed(_B(1))
-    session.push()
+    push_and_settle(session)
     session.feed(_C(10))
-    session.push()
+    push_and_settle(session)
     session.feed(_B(2))
-    session.push()
+    push_and_settle(session)
     session.feed(_C(20))
-    session.push()
+    push_and_settle(session)
 
     assert fired == []
     assert session.node_session(join).last_output is None

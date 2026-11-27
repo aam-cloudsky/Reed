@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import pytest
 
 from reed import Flow, InstanceKey
+from support.settle import push_and_settle, settle
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ def test_last_feed_before_push_wins_and_is_committed_once():
 
     session.feed(A("A1-1"))
     session.feed(A("A1-2"))
-    session.push()
+    push_and_settle(session)
 
     assert seen == ["A1-2"]
     assert session.snapshot().get(B) == B("A1-2")
@@ -55,9 +56,9 @@ def test_feed_push_feed_push_propagates_both_values():
     session = _flow_seeing(seen).session(observability="silent")
 
     session.feed(A("A1-1"))
-    session.push()
+    push_and_settle(session)
     session.feed(A("A1-2"))
-    session.push()
+    push_and_settle(session)
 
     assert seen == ["A1-1", "A1-2"]
     assert session.snapshot().get(B) == B("A1-2")
@@ -76,7 +77,9 @@ def test_invoke_is_feed_push_snapshot():
     seen: list[str] = []
     session = _flow_seeing(seen).session(observability="silent")
 
-    snapshot = session.invoke(A("A1-1"))
+    session.feed(A('A1-1'))
+    push_and_settle(session)
+    snapshot = session.snapshot()
 
     assert seen == ["A1-1"]
     assert snapshot.get(B) == B("A1-1")
@@ -98,11 +101,11 @@ def test_feed_from_inside_a_node_waits_for_the_next_push():
     holder["session"] = session
 
     session.feed(A("A1-1"))
-    session.push()
+    push_and_settle(session)
     assert seen == ["A1-1"]
     assert session.snapshot().get(A) == A("A1-1")
 
-    session.push()
+    push_and_settle(session)
     assert seen == ["A1-1", "A1-2"]
     assert session.snapshot().get(B) == B("A1-2")
 
@@ -125,8 +128,8 @@ def test_feed_from_on_output_waits_for_the_next_push():
     holder["session"] = session
 
     session.feed(A("A1-1"))
-    session.push()
-    session.push()
+    push_and_settle(session)
+    push_and_settle(session)
 
     assert seen == ["A1-1", "A1-2"]
 
@@ -154,11 +157,12 @@ def test_feed_from_another_thread_during_push_is_not_lost():
     session.feed(A("A1-2"))  # must not block on the running push()
     release.set()
     pusher.join(5)
+    settle(session)
 
     assert seen == ["A1-1"]
     assert session.snapshot().get(B) == B("A1-1")
 
-    session.push()
+    push_and_settle(session)
     assert seen == ["A1-1", "A1-2"]
     assert session.snapshot().get(B) == B("A1-2")
 
@@ -178,7 +182,7 @@ def test_feed_instances_is_staged_per_instance():
     session.feed_instances({x: A("x2")})
     assert session.snapshot().instances(A) == {}
 
-    session.push()
+    push_and_settle(session)
     assert session.snapshot().instances(A) == {x: A("x2"), y: A("y1")}
 
 
@@ -188,7 +192,7 @@ def test_remove_after_feed_of_the_same_instance_wins():
 
     session.feed_instances({x: A("x1")})
     assert session.remove_instance(A, x) is True
-    session.push()
+    push_and_settle(session)
 
     assert session.repository.get_artifact_record(A, instance=x) is None
 
@@ -198,10 +202,10 @@ def test_feed_after_remove_of_the_same_instance_wins():
     x = InstanceKey(key="x")
 
     session.feed_instances({x: A("x1")})
-    session.push()
+    push_and_settle(session)
     assert session.remove_instance(A, x) is True
     session.feed_instances({x: A("x2")})
-    session.push()
+    push_and_settle(session)
 
     assert session.snapshot().get(A, instance=x) == A("x2")
 
