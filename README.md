@@ -27,6 +27,7 @@ The distribution name is `reed-sync`; the import name is `reed`.
 ## Quick Start
 
 ```python
+import threading
 from dataclasses import dataclass
 
 from reed import Flow
@@ -46,8 +47,12 @@ def compute(text: Text) -> TextSize:
     return TextSize(len(text.value))
 
 
+shown = threading.Event()
+
+
 def show_size(size: TextSize) -> None:
     print(size.value)
+    shown.set()
 
 
 flow = Flow()
@@ -55,7 +60,9 @@ flow.add(compute, on_output=show_size)
 
 session = flow.session(observability="silent")
 session.feed(Text("Hello Reed"))
-session.push()
+session.push()          # returns at once; Reed propagates on its own thread
+shown.wait(5)
+session.close()
 ```
 
 Output:

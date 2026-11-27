@@ -36,6 +36,10 @@ def test_public_api_exports_exactly_the_current_architecture_symbols():
         "Sampled",
         "Collective",
         "InstanceKey",
+        # Reed 3: the values that report the states of a session.
+        "NodeState",
+        "NodeRecord",
+        "StateChange",
     }
 
 

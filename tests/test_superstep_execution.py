@@ -29,7 +29,7 @@ import pytest
 
 from reed import Collective, Flow, InstanceKey, NodeContext, Sampled, TriggerPolicy
 from reed.observability.storage import CSVProvenanceStore
-from support.settle import push_and_settle
+from support.settle import push_and_settle, settle
 
 ANY = TriggerPolicy.ANY_INPUT_CHANGED
 ALL = TriggerPolicy.ALL_INPUTS_CHANGED
@@ -606,11 +606,14 @@ def test_successful_siblings_of_a_failed_worker_have_finished_trace_events() -> 
         event.event_type
         for event in session.trace.events
         if event.node_id.endswith(".worker")
+        and event.event_type in ("node_started", "node_finished")
     ]
     assert worker_events == ["node_started", "node_finished", "node_started"]
 
 
-def test_push_from_inside_push_is_rejected() -> None:
+def test_push_from_a_callback_is_a_new_event() -> None:
+    """Reed 3 (I-8): a push from a callback no longer raises RuntimeError;
+    it submits a new event, processed after the one that called back."""
     joins: list[tuple[int, int]] = []
     flow = Flow()
 
@@ -628,7 +631,7 @@ def test_push_from_inside_push_is_rejected() -> None:
 
     def nested_push(value: Left) -> None:
         session = session_holder["session"]
-        session.push()  # type: ignore[attr-defined]
+        assert session.push() is True  # type: ignore[attr-defined]
 
     flow.add(left, trigger_policy=ANY, on_output=nested_push)
     flow.add(right, trigger_policy=ANY)
@@ -638,9 +641,11 @@ def test_push_from_inside_push_is_rejected() -> None:
 
     session.feed(Source(1))
     push_and_settle(session)
+    settle(session)
     assert joins == [(1, 1)]
-    assert len(session.callback_failures) == 1
-    assert "in progress" in str(session.callback_failures[0])
+    assert session.callback_failures == []
+    submitted = [e.submission for e in session.trace.events if e.event_type == "submitted"]
+    assert submitted == [1, 2]
 
 
 def test_fan_in_with_only_a_collective_input_fires_once_after_the_workers() -> None:

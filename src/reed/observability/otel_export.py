@@ -36,7 +36,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from reed.observability.recording import Recording
-from reed.observability.trace import ExecutionTrace
+from reed.observability.trace import NODE_EVENT_TYPES, ExecutionTrace
 
 if TYPE_CHECKING:
     from opentelemetry.metrics import Meter
@@ -79,6 +79,8 @@ def export_trace_to_spans(trace: ExecutionTrace, *, tracer: "Tracer") -> int:
     """
     paired: dict[str, dict[str, object]] = {}
     for event in trace.events:
+        if event.event_type not in NODE_EVENT_TYPES:  # kinds of the session (Reed 3)
+            continue
         paired.setdefault(event.node_execution_id, {})[event.event_type] = event
 
     exported = 0

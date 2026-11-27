@@ -268,6 +268,7 @@ class Flow:
         *,
         storage_root: str | None = None,
         observability: "str | PresentationPolicy | None" = None,
+        queue_size: int = 1000,
     ) -> Session:
         """
         Create a new `Session` -- one concrete execution instance of this
@@ -287,4 +288,9 @@ class Flow:
         `reed/execution/node_session.py`'s module docstrings for the
         exact scope.
         """
-        return Session(self, storage_root=storage_root, observability=observability)
+        return Session(
+            self,
+            storage_root=storage_root,
+            observability=observability,
+            queue_size=queue_size,
+        )

@@ -15,7 +15,6 @@ from reed import Flow, TriggerPolicy
 from support.settle import push_and_settle, settle
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S4")
 def test_quiescence_is_announced_once_the_queue_is_empty():
     changes: list = []
     release = threading.Event()
@@ -40,7 +39,6 @@ def test_quiescence_is_announced_once_the_queue_is_empty():
     assert [c.submission for c in quiescent] == [3]
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S4")
 def test_quiescence_follows_a_failure_and_the_consumer_survives():
     def fragile(a: A) -> B:
         if a.value < 0:

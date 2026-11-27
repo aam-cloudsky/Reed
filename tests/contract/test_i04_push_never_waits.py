@@ -13,7 +13,6 @@ from support.settle import settle
 
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S4")
 def test_push_returns_at_once_while_a_node_is_blocked():
     release = threading.Event()
     started = threading.Event()
@@ -43,7 +42,6 @@ def test_push_returns_at_once_while_a_node_is_blocked():
     assert session.snapshot().get(B) == B(2)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S4")
 def test_push_returns_a_boolean_and_false_after_close():
     flow = Flow()
     flow.add(lambda_free_node, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED)

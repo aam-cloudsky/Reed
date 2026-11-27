@@ -19,7 +19,6 @@ def node(a: A) -> B:
     return B(a.value)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S4")
 def test_i18_submission_numbers_increase_and_travel_on_the_events():
     flow = Flow()
     flow.add(node, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED)

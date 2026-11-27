@@ -16,7 +16,6 @@ from support.settle import settle
 
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S4")
 def test_i1_every_commit_is_made_by_the_thread_of_reed(monkeypatch):
     writers: set[str] = set()
     original = ArtifactRepository.set_artifact_record
@@ -78,7 +77,6 @@ def test_i2_propagations_never_overlap():
     assert most == 1
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S4")
 def test_i2_a_propagation_sees_the_state_committed_before_it():
     seen: list[tuple[int, int | None]] = []
     holder: dict = {}

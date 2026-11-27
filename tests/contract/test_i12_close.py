@@ -25,7 +25,6 @@ def test_a_session_starts_its_thread_and_close_ends_it():
     assert not any(t.is_alive() for t in mine)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S4")
 def test_close_is_idempotent_and_refuses_later_pushes():
     flow = Flow()
     flow.add(node, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED)
@@ -36,7 +35,6 @@ def test_close_is_idempotent_and_refuses_later_pushes():
     assert session.push() is False
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S4")
 def test_close_drops_the_events_still_queued():
     release = threading.Event()
     started = threading.Event()

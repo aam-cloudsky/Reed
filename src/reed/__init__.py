@@ -38,6 +38,10 @@ same rule: a node signature references `Collective[T]` directly (a
 generic alias of `Annotated[tuple[T, ...], CollectiveMarker]`, so the
 parameter is typed as the tuple it receives), and callers build
 `InstanceKey`s to feed instances (`session.feed_instances({...})`).
+
+Reed 3 exports `NodeState`, `NodeRecord` and `StateChange`: the values with
+which a session reports the states of its nodes (`session.state(node)`,
+`session.on_state_change(fn)`).
 """
 
 from reed.composition.flow.flow_composition import Flow
@@ -48,6 +52,7 @@ from reed.composition.node.node_context import NodeContext
 from reed.composition.node.sampled import Sampled
 from reed.execution.instance_key import InstanceKey
 from reed.execution.session import Session
+from reed.execution.states import NodeRecord, NodeState, StateChange
 
 __all__ = [
     "Flow",
@@ -58,4 +63,7 @@ __all__ = [
     "Sampled",
     "Collective",
     "InstanceKey",
+    "NodeState",
+    "NodeRecord",
+    "StateChange",
 ]

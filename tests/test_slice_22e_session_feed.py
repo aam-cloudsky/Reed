@@ -168,7 +168,13 @@ def test_feed_fires_generated_provenance_and_trace_events_and_dispatches_on_outp
 
     assert session._execution_seq_counter == seq_before + 1
 
-    new_trace_events = list(session.trace.events)[trace_before:]
+    # Reed 3: the events of the session itself (submitted, quiescent) are
+    # left out; this test is about the event of the feed.
+    new_trace_events = [
+        e
+        for e in list(session.trace.events)[trace_before:]
+        if e.event_type in ("node_started", "node_finished")
+    ]
     assert len(new_trace_events) == 1
     trace_event = new_trace_events[0]
     assert isinstance(trace_event, TraceEvent)
