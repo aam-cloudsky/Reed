@@ -81,6 +81,10 @@ class FlowNode:
     definition: DomainNodeDefinition
     trigger_policy: TriggerPolicy = TriggerPolicy.ALL_INPUTS_CHANGED
     on_output: Callable[[Any], object] | None = None
+    # Reed 3, stage 3: the time limit of a task of an async def node, in
+    # seconds; None for no limit. When it passes, the task is cancelled and
+    # the node fails with TimeoutError.
+    timeout: float | None = None
     # Milestone O2 originally added a declared-Instruments field here
     # (`instruments: tuple[Instrument, ...] = ()`, populated by
     # `flow.add(node, instruments=[...])`). Milestone O7, Slice O7i

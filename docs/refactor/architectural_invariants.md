@@ -178,6 +178,21 @@ they can be reviewed and changed.
 - **A def node has no WAITING state of its own.** WAITING is reported for the
   nodes downstream of a running task. A def node runs inline inside one
   propagation, so the nodes after it are not reported as waiting.
+- **Busy chain, for REJECT_WHILE_RUNNING.** The chain of a type is busy
+  while a task of a node downstream of it has started and its end has not
+  been processed, or while a push of the type waits in the queue or is
+  being processed. The end of a task and its entry in the queue are one
+  atomic step, so no push sees the chain idle in between.
+- **Merging, for LATEST_WINS.** A push is merged only with the last event of
+  the queue, when that event is a push still waiting with exactly the same
+  types, all latest wins; merging with an earlier event would change the
+  order of effects. The merged event takes the newer submission number; the
+  older submission is reported as dropped ("merged into submission N") and
+  traced as "merged".
+- **Interface names.** `flow.set_input_policy(Type, InputPolicy.X)`,
+  `flow.input_policy(Type)`, `session.can_push(Type) -> PushAdmission`,
+  `flow.add(..., timeout=seconds)` (async def nodes only),
+  `flow.session(queue_size=..., slow_firing_limit=...)`.
 - **Siblings of a failing worker.** When a superstep fails, the node that
   raised becomes FAILED and the other nodes that ran in that superstep become
   CANCELLED: their results were rolled back with it.

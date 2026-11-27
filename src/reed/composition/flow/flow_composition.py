@@ -82,6 +82,7 @@ exposed as the top-level `reed.Flow`.
 
 from __future__ import annotations
 
+import inspect
 import hashlib
 import sys
 from typing import Callable, TypeVar
@@ -221,6 +222,7 @@ class Flow:
         *,
         trigger_policy: TriggerPolicy = TriggerPolicy.ALL_INPUTS_CHANGED,
         on_output: Callable[[OutputT], object] | None = None,
+        timeout: float | None = None,
     ) -> FlowNode:
         """
         Register `function` as a Flow-local node participation.
@@ -233,6 +235,10 @@ class Flow:
         `ArtifactDependencyGraph` (Slice 1D -- unique-producer and
         self-flow validation at the composition level), and returns the
         `FlowNode`.
+
+        `timeout` (Reed 3) is the time limit, in seconds, of a task of an
+        `async def` node; it is refused for a def node, which cannot be
+        interrupted (I-10).
 
         `trigger_policy` and `on_output` are keyword-only: this is what
         makes `flow.add(my_node, callback, policy)` a `TypeError` rather
@@ -275,10 +281,20 @@ class Flow:
                 function, extra_globalns=caller_globalns
             ).build_definition()
 
+        if timeout is not None:
+            if not inspect.iscoroutinefunction(function):
+                raise ValueError(
+                    "timeout applies only to an async def node: a def node runs "
+                    "inline and cannot be interrupted (Reed 3, I-10)."
+                )
+            if timeout <= 0:
+                raise ValueError("timeout must be a positive number of seconds.")
+
         flow_node = FlowNode(
             definition=definition,
             trigger_policy=trigger_policy,
             on_output=on_output,
+            timeout=timeout,
         )
 
         self._dependency_graph.register(flow_node)

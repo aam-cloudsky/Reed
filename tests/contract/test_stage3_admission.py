@@ -46,7 +46,6 @@ def test_the_policy_of_a_type_is_declared_on_the_flow():
     assert flow.input_policy(A) is reed.InputPolicy.PRESERVE_ALL
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S14")
 def test_i14_reject_while_running_and_can_push():
     service = FakeService()
 
@@ -83,10 +82,12 @@ def test_i14_reject_while_running_and_can_push():
     settle(session)
     assert session.snapshot().get(B) == B(2)
     admissions = [(c.domain_type, c.admitted) for c in changes if c.kind == "admission"]
-    assert admissions[:3] == [(A, False), (A, True), (A, False)]
+    assert admissions[:3] == [(A, False), (A, True), (A, False)], (
+        admissions,
+        [(c.kind, c.submission, c.admitted, c.state) for c in changes],
+    )
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S14")
 def test_section5_a_running_chain_does_not_block_another_branch():
     service = FakeService()
 
@@ -114,7 +115,6 @@ def test_section5_a_running_chain_does_not_block_another_branch():
     assert session.snapshot().get(B) == B(2)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S15")
 def test_i5_latest_wins_merges_with_a_push_still_waiting():
     release, started = threading.Event(), threading.Event()
     flow, node = _blocking_flow(release, started)
@@ -159,7 +159,6 @@ def test_i5_preserve_all_keeps_every_push_in_order():
     assert "merged" not in [e.event_type for e in session.trace.events]
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S15")
 @pytest.mark.parametrize("first_fails", [False, True])
 def test_i20_preserve_all_commits_in_the_order_of_the_firings(first_fails):
     service = FakeService()
@@ -195,7 +194,6 @@ def test_i20_preserve_all_commits_in_the_order_of_the_firings(first_fails):
     assert seen == ([B(2)] if first_fails else [B(1), B(2)])
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S16")
 def test_a_full_queue_refuses_and_keeps_the_staged_values():
     release, started = threading.Event(), threading.Event()
     flow, node = _blocking_flow(release, started)
@@ -216,7 +214,6 @@ def test_a_full_queue_refuses_and_keeps_the_staged_values():
     assert session.snapshot().get(B) == B(2)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S16")
 def test_the_time_limit_of_a_node_fails_it():
     import asyncio
 
@@ -233,7 +230,6 @@ def test_the_time_limit_of_a_node_fails_it():
     assert session.state(remote).state is reed.NodeState.FAILED
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S16")
 def test_a_time_limit_is_refused_for_a_def_node():
     def local(a: A) -> B:
         return B(a.value)

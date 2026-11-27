@@ -10,7 +10,7 @@ import threading
 from dataclasses import dataclass
 
 from _flows import A, B
-from reed import Flow, TriggerPolicy
+from reed import Flow, InputPolicy, TriggerPolicy
 from support.settle import push_and_settle, settle
 
 
@@ -48,6 +48,9 @@ class Y:
 
 def test_i19_values_fed_and_pushed_from_two_threads_are_never_lost():
     flow = Flow()
+    # Every value must reach a propagation: no push may be merged (stage 3).
+    flow.set_input_policy(X, InputPolicy.PRESERVE_ALL)
+    flow.set_input_policy(Y, InputPolicy.PRESERVE_ALL)
     session = flow.session(observability="silent")
     xs: list[int] = []
     ys: list[int] = []

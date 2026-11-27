@@ -87,7 +87,8 @@ from reed.execution.node_session import NodeSession
 from reed.execution.propagation import PropagationPlan
 from reed.execution.notifications import Dispatcher
 from reed.execution.runtime import ReedThread
-from reed.execution.states import NodeRecord, NodeState, StateChange
+from reed.composition.flow.input_policy import InputPolicy
+from reed.execution.states import NodeRecord, NodeState, PushAdmission, StateChange
 from reed.execution.snapshot import Snapshot
 from reed.observability.identity import NodeExecutionIdentity
 from reed.observability.provenance import ProvenanceEvent
@@ -227,10 +228,19 @@ class _ResultEvent:
 
 @dataclass(frozen=True)
 class _InputEvent:
-    """One admitted push: its submission number and the operations it took (Reed 3)."""
+    """
+    One admitted push: its submission number, the operations it took, and
+    what the policies of its types allow (Reed 3, stage 3): `mergeable` if
+    every type is LATEST_WINS (a later push of the same types may be merged
+    into it while it waits), `cancellable` if no type is PRESERVE_ALL (its
+    firings may overtake, and be overtaken by, other latest-wins firings).
+    """
 
     submission: int
     operations: "dict[tuple[type, InstanceKey], tuple[str, object]]"
+    types: frozenset = frozenset()
+    mergeable: bool = False
+    cancellable: bool = True
 
 
 class Session:
@@ -350,13 +360,23 @@ class Session:
         self._held_results: dict[tuple[FlowNode, InstanceKey], dict[int, _ResultEvent]] = {}
         self._open_firings: dict[tuple[FlowNode, InstanceKey], dict[int, _Firing]] = {}
         self._running_tasks: dict[FlowNode, int] = {}
+        # Tasks started whose end has not been processed yet, per node: the
+        # chain stays busy for admission until the result is committed.
+        self._unfinished: dict[FlowNode, int] = {}
         self._tasks_running = 0
         self._displayed: dict[FlowNode, NodeState] = {}
         self._ancestors: dict[FlowNode, frozenset] = {}
         self._ancestors_size = -1
         # Stage 3: whether the event being processed lets a newer firing
-        # cancel an older task (latest wins).
+        # cancel an older task (latest wins); the types of the input event
+        # being processed (for admission); the last admission reported per
+        # type with a declared policy; the chains of the types.
         self._current_cancellable = True
+        self._processing_types: frozenset = frozenset()
+        self._admissions: dict[type, bool] = {}
+        self._admission_lock = threading.Lock()
+        self._chains: dict[type, tuple] = {}
+        self._chains_size = -1
         # Reed 3 (I-6): the snapshot published at the end of the last
         # completed propagation. Replacing one reference is atomic, so
         # snapshot() can return it from any thread.
@@ -725,19 +745,184 @@ class Session:
            Along a feedback loop this is an implicit unit delay.
         """
         with self._pending_lock:
-            if self._closed or len(self._events) >= self._queue_size:
-                self._record_session_trace("refused", self._submission_counter or None)
+            types = frozenset(domain_type for domain_type, _ in self._pending)
+            policies = {t: self._flow.input_policy(t) for t in types}
+            reason = None
+            if self._closed:
+                reason = "closed"
+            else:
+                for domain_type, policy in policies.items():
+                    if policy is InputPolicy.REJECT_WHILE_RUNNING and self._busy(domain_type):
+                        reason = "busy"
+                        break
+            mergeable = bool(types) and all(
+                policy is InputPolicy.LATEST_WINS for policy in policies.values()
+            )
+            tail = self._events[-1] if self._events else None
+            merge = (
+                reason is None
+                and mergeable
+                and isinstance(tail, _InputEvent)
+                and tail.mergeable
+                and tail.types == types
+            )
+            if reason is None and not merge and len(self._events) >= self._queue_size:
+                reason = "queue full"
+            if reason is not None:
+                self._record_session_trace("refused", None)
                 return False
             operations, self._pending = self._pending, {}
             self._submission_counter += 1
             submission = self._submission_counter
-            self._events.append(_InputEvent(submission, operations))
             self._record_session_trace("submitted", submission)
+            if merge:
+                # I-5: merged with the push of the same types still waiting
+                # at the end of the queue; the last operation on a key wins,
+                # as in feed. The waiting submission is not processed on its
+                # own: its intermediate state is never computed nor notified.
+                merged_operations = dict(tail.operations)
+                for key, operation in operations.items():
+                    merged_operations.pop(key, None)
+                    merged_operations[key] = operation
+                self._events[-1] = _InputEvent(
+                    submission, merged_operations, types, mergeable=True, cancellable=True
+                )
+                self._record_session_trace("merged", tail.submission)
+                self._post_state_change(
+                    StateChange(
+                        kind="dropped",
+                        submission=tail.submission,
+                        detail=f"merged into submission {submission}",
+                    )
+                )
+            else:
+                cancellable = all(
+                    policy is not InputPolicy.PRESERVE_ALL for policy in policies.values()
+                )
+                self._events.append(
+                    _InputEvent(submission, operations, types, mergeable, cancellable)
+                )
             schedule = not self._drain_scheduled
             self._drain_scheduled = True
+        self._check_admissions()
         if schedule:
             self._schedule_drain()
         return True
+
+    # ------------------------------------------------------------------
+    # Reed 3, stage 3: admission
+    # ------------------------------------------------------------------
+
+    def _chain_of(self, domain_type: type) -> tuple:
+        """The nodes potentially affected by `domain_type`: its consumers and everything downstream."""
+        if self._chains_size != len(self._flow.flow_nodes):
+            self._chains = {}
+            self._chains_size = len(self._flow.flow_nodes)
+        chain = self._chains.get(domain_type)
+        if chain is None:
+            graph = self._flow.dependency_graph
+            order: list = []
+            seen: set = set()
+            frontier = list(graph.ordered_consumers_of(domain_type))
+            while frontier:
+                node = frontier.pop(0)
+                if node in seen:
+                    continue
+                seen.add(node)
+                order.append(node)
+                frontier.extend(graph.ordered_consumers_of(node.produced_artifact.domain_type))
+            chain = self._chains[domain_type] = tuple(order)
+        return chain
+
+    def _running_in_chain(self, domain_type: type) -> tuple:
+        """The nodes of the chain with a task started and not yet processed."""
+        return tuple(
+            node for node in self._chain_of(domain_type) if self._unfinished.get(node, 0) > 0
+        )
+
+    def _busy(self, domain_type: type) -> bool:
+        """
+        Whether the chain of `domain_type` is busy, for REJECT_WHILE_RUNNING:
+        a task of a node of the chain runs, or a push of the type waits in
+        the queue or is being processed. Called under `_pending_lock`.
+        """
+        if self._running_in_chain(domain_type):
+            return True
+        if domain_type in self._processing_types:
+            return True
+        return any(
+            isinstance(event, _InputEvent) and domain_type in event.types
+            for event in self._events
+        )
+
+    def _admission(self, domain_type: type) -> PushAdmission:
+        """What a push of `domain_type` alone would meet now. Called under `_pending_lock`."""
+        policy = self._flow.input_policy(domain_type)
+        affected = self._chain_of(domain_type)
+        running = self._running_in_chain(domain_type)
+        reason = None
+        if self._closed:
+            reason = "closed"
+        elif policy is InputPolicy.REJECT_WHILE_RUNNING and self._busy(domain_type):
+            reason = "busy"
+        else:
+            tail = self._events[-1] if self._events else None
+            would_merge = (
+                policy is InputPolicy.LATEST_WINS
+                and isinstance(tail, _InputEvent)
+                and tail.mergeable
+                and tail.types == frozenset({domain_type})
+            )
+            if not would_merge and len(self._events) >= self._queue_size:
+                reason = "queue full"
+        return PushAdmission(
+            domain_type=domain_type,
+            policy=policy,
+            affected=tuple(node.definition.function for node in affected),
+            running=tuple(node.definition.function for node in running),
+            admitted=reason is None,
+            reason=reason,
+        )
+
+    def can_push(self, domain_type: type) -> PushAdmission:
+        """
+        Describe what a push of `domain_type` would meet now (Reed 3; the
+        contract, Section 3; I-14): the nodes potentially affected, those
+        running, the policy of the type and whether it would be admitted.
+        Advisory: the state may change before the push; the decision that
+        counts is the one taken by `push()`.
+        """
+        with self._pending_lock:
+            return self._admission(domain_type)
+
+    def _check_admissions(self) -> None:
+        """
+        Report every change of admission of a type with a declared policy
+        (an event of kind "admission"; advisory, I-14).
+        """
+        policies = self._flow.input_policies
+        if not policies:
+            return
+        # Checks run from the thread of Reed and from the threads that push;
+        # one at a time, so that the reported sequence follows the state.
+        with self._admission_lock:
+            self._report_admissions(policies)
+
+    def _report_admissions(self, policies: "dict[type, InputPolicy]") -> None:
+        with self._pending_lock:
+            current = {t: self._admission(t).admitted for t in policies}
+        for domain_type, admitted in current.items():
+            if self._admissions.get(domain_type, True) is admitted:
+                continue
+            self._admissions[domain_type] = admitted
+            self._post_state_change(
+                StateChange(
+                    kind="admission",
+                    submission=self._current_submission,
+                    domain_type=domain_type,
+                    admitted=admitted,
+                )
+            )
 
     def _schedule_drain(self) -> None:
         try:
@@ -757,14 +942,18 @@ class Session:
                 self._drain_scheduled = False
                 return
             event = self._events.popleft()
+            if isinstance(event, _InputEvent):
+                self._processing_types = event.types
         if isinstance(event, _ResultEvent):
             self._process_result(event)
         else:
             self._process(event)
         with self._pending_lock:
+            self._processing_types = frozenset()
             more = bool(self._events) and not self._closed
             if not more:
                 self._drain_scheduled = False
+        self._check_admissions()
         if more:
             self._reed_thread.loop.call_soon(self._drain)
         else:
@@ -773,6 +962,7 @@ class Session:
     def _process(self, event: "_InputEvent") -> None:
         """One propagation for one input event; never raises (I-11)."""
         self._current_submission = event.submission
+        self._current_cancellable = event.cancellable
         try:
             self._apply_operations(event.operations)
             self._run_plan(self._propagation_plan())
@@ -784,6 +974,7 @@ class Session:
                 )
         finally:
             self._reported_error = None
+            self._current_cancellable = True
             self._last_processed = max(self._last_processed, event.submission)
             self._after_propagation()
 
@@ -1521,8 +1712,10 @@ class Session:
         self._safe_presenter_call(
             self._presenter.on_node_started, start.identity, depth=start.depth
         )
-        self._running_tasks[start.flow_node] = self._running_tasks.get(start.flow_node, 0) + 1
-        self._tasks_running += 1
+        with self._pending_lock:
+            self._running_tasks[start.flow_node] = self._running_tasks.get(start.flow_node, 0) + 1
+            self._unfinished[start.flow_node] = self._unfinished.get(start.flow_node, 0) + 1
+            self._tasks_running += 1
         firing.task = self._reed_thread.loop.create_task(
             self._task_body(start), name=f"reed-task-{start.flow_node.node_id}-{number}"
         )
@@ -1530,13 +1723,25 @@ class Session:
         self._refresh_node_states()
 
     async def _task_body(self, start: _TaskStart) -> object:
-        """The task: call the node with the values it was started with (I-3)."""
-        return await start.flow_node.definition.function(**start.call_kwargs)
+        """
+        The task: call the node with the values it was started with (I-3),
+        within the time limit of the node, if it has one (stage 3). When the
+        limit passes, the call is cancelled and the task fails with
+        `TimeoutError`.
+        """
+        call = start.flow_node.definition.function(**start.call_kwargs)
+        limit = start.flow_node.timeout
+        if limit is None:
+            return await call
+        try:
+            return await asyncio.wait_for(call, limit)
+        except TimeoutError:
+            raise TimeoutError(
+                f"{start.flow_node.node_id} passed its time limit of {limit} s"
+            ) from None
 
     def _on_task_done(self, firing: _Firing, task: "asyncio.Task") -> None:
         """Turn the end of a task into an event of the queue (I-3)."""
-        self._running_tasks[firing.flow_node] -= 1
-        self._tasks_running -= 1
         duration = time.monotonic() - firing.start_time
         if task.cancelled():
             event = _ResultEvent(firing, "cancelled", duration=duration)
@@ -1550,7 +1755,12 @@ class Session:
                 event = _ResultEvent(firing, "failed", error=exc, duration=duration)
             else:
                 event = _ResultEvent(firing, "value", value=value, duration=duration)
+        # The task stops counting as running and its result enters the queue
+        # in one step, so that no push sees the chain idle before the result
+        # is queued.
         with self._pending_lock:
+            self._running_tasks[firing.flow_node] -= 1
+            self._tasks_running -= 1
             closed = self._closed
             if not closed:
                 self._events.append(event)
@@ -1583,6 +1793,8 @@ class Session:
                 ready = held.pop(self._next_to_commit[key])
                 self._next_to_commit[key] += 1
                 self._open_firings[key].pop(ready.firing.number, None)
+                with self._pending_lock:
+                    self._unfinished[ready.firing.flow_node] -= 1
                 self._current_submission = ready.submission
                 self._finish_firing(ready)
             self._refresh_node_states()

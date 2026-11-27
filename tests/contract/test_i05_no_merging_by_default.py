@@ -7,7 +7,7 @@ from __future__ import annotations
 
 
 from _flows import A, B
-from reed import Flow, TriggerPolicy
+from reed import Flow, InputPolicy, TriggerPolicy
 from support.settle import push_and_settle
 
 
@@ -23,7 +23,13 @@ def _session():
 
 
 def test_two_pushes_of_the_same_type_are_two_propagations():
-    session = _session()
+    """Two pushes are two events. Since stage 3, a push of a type declared
+    latest wins (the default) may be merged with one still waiting; under
+    preserve all it never is."""
+    flow = Flow()
+    flow.add(node, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED)
+    flow.set_input_policy(A, InputPolicy.PRESERVE_ALL)
+    session = flow.session(observability="silent")
     seen: list[B] = []
     session.on_change(B, seen.append)
     session.feed(A(1))

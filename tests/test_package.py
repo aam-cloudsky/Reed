@@ -41,6 +41,7 @@ def test_public_api_exports_exactly_the_current_architecture_symbols():
         "NodeRecord",
         "StateChange",
         "InputPolicy",
+        "PushAdmission",
     }
 
 

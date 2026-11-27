@@ -11,7 +11,7 @@ import threading
 import time
 
 from _flows import A, B
-from reed import Flow, TriggerPolicy
+from reed import Flow, InputPolicy, TriggerPolicy
 from support.settle import push_and_settle, settle
 
 
@@ -22,6 +22,8 @@ def node(a: A) -> B:
 def _session():
     flow = Flow()
     flow.add(node, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED)
+    # These tests follow every commit: no push may be merged (stage 3).
+    flow.set_input_policy(A, InputPolicy.PRESERVE_ALL)
     return flow.session(observability="silent")
 
 
@@ -122,6 +124,7 @@ def test_i8_on_output_is_delivered_by_the_dispatcher_in_order():
     seen: list[int] = []
     flow = Flow()
     flow.add(node, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED, on_output=lambda b: seen.append(b.value))
+    flow.set_input_policy(A, InputPolicy.PRESERVE_ALL)
     session = flow.session(observability="silent")
     for i in range(10):
         session.feed(A(i))

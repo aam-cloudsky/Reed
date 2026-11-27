@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Literal
 
+from reed.composition.flow.input_policy import InputPolicy
+
 
 class NodeState(Enum):
     """The state of a node in a session (the contract, Section 8)."""
@@ -92,3 +94,27 @@ class StateChange:
     domain_type: type | None = None
     admitted: bool | None = None
     detail: str | None = None
+
+
+@dataclass(frozen=True)
+class PushAdmission:
+    """
+    What a push of `domain_type` would meet now, as `Session.can_push`
+    returns it (Reed 3; the contract, Section 5; I-14).
+
+    `affected` are the nodes potentially affected by the type: its consumers
+    and every node downstream of them (what actually fires depends on
+    values and eligibility). `running` are those of them with a task
+    running now. `admitted` says whether a push would be admitted now, and
+    `reason` why not ("closed", "busy", "queue full").
+
+    Advisory: the state may change before the push; the decision that
+    counts is taken atomically by `push()`.
+    """
+
+    domain_type: type
+    policy: InputPolicy
+    affected: tuple[Callable, ...]
+    running: tuple[Callable, ...]
+    admitted: bool
+    reason: str | None = None

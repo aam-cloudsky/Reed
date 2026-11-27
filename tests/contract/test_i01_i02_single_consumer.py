@@ -9,7 +9,7 @@ import threading
 
 
 from _flows import A, B, chain_and_fork
-from reed import Flow, TriggerPolicy
+from reed import Flow, InputPolicy, TriggerPolicy
 from reed.synchronization.artifact_repository import ArtifactRepository
 from support.settle import settle
 
@@ -87,6 +87,8 @@ def test_i2_a_propagation_sees_the_state_committed_before_it():
 
     flow = Flow()
     flow.add(observe, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED)
+    # Every push must be its own propagation: no merging (stage 3).
+    flow.set_input_policy(A, InputPolicy.PRESERVE_ALL)
     session = flow.session(observability="silent")
     holder["session"] = session
     for i in range(5):

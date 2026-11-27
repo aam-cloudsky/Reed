@@ -44,7 +44,8 @@ parameter is typed as the tuple it receives), and callers build
 Reed 3 exports `NodeState`, `NodeRecord` and `StateChange`: the values with
 which a session reports the states of its nodes (`session.state(node)`,
 `session.on_state_change(fn)`), and `InputPolicy`, the policy of a type of
-input declared with `flow.set_input_policy(Type, policy)`.
+input declared with `flow.set_input_policy(Type, policy)`, with
+`PushAdmission`, what `session.can_push(Type)` returns.
 """
 
 from reed.composition.flow.flow_composition import Flow
@@ -56,7 +57,7 @@ from reed.composition.node.node_context import NodeContext
 from reed.composition.node.sampled import Sampled
 from reed.execution.instance_key import InstanceKey
 from reed.execution.session import Session
-from reed.execution.states import NodeRecord, NodeState, StateChange
+from reed.execution.states import NodeRecord, NodeState, PushAdmission, StateChange
 
 __all__ = [
     "Flow",
@@ -71,4 +72,5 @@ __all__ = [
     "NodeRecord",
     "StateChange",
     "InputPolicy",
+    "PushAdmission",
 ]
