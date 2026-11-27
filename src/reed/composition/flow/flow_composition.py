@@ -88,6 +88,7 @@ from typing import Callable, TypeVar
 
 from reed.composition.flow.artifact_dependency_graph import ArtifactDependencyGraph
 from reed.composition.flow.flow_node import FlowNode
+from reed.composition.flow.input_policy import InputPolicy
 from reed.composition.flow.trigger_policy import TriggerPolicy
 from reed.composition.node.domain_node_description import DomainNodeDescriptionBuilder
 from reed.execution.session import Session
@@ -114,6 +115,28 @@ class Flow:
     def __init__(self) -> None:
         self._flow_nodes: list[FlowNode] = []
         self._dependency_graph = ArtifactDependencyGraph()
+        self._input_policies: dict[type, InputPolicy] = {}
+
+    def set_input_policy(self, domain_type: type, policy: InputPolicy) -> None:
+        """
+        Declare the policy of `domain_type` as an input (Reed 3; the
+        contract, Section 5): what a push of that type meets when the chain
+        it reaches is busy. Types without a declaration are LATEST_WINS.
+        Applies to the sessions created afterwards and to those already
+        running, from their next push.
+        """
+        if not isinstance(policy, InputPolicy):
+            raise TypeError(f"policy must be an InputPolicy, got {policy!r}")
+        self._input_policies[domain_type] = policy
+
+    def input_policy(self, domain_type: type) -> InputPolicy:
+        """The policy declared for `domain_type`, LATEST_WINS by default."""
+        return self._input_policies.get(domain_type, InputPolicy.LATEST_WINS)
+
+    @property
+    def input_policies(self) -> "dict[type, InputPolicy]":
+        """The declared policies, by type (a copy)."""
+        return dict(self._input_policies)
 
     @property
     def flow_nodes(self) -> tuple[FlowNode, ...]:

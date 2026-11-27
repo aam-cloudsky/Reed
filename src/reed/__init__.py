@@ -43,10 +43,12 @@ parameter is typed as the tuple it receives), and callers build
 
 Reed 3 exports `NodeState`, `NodeRecord` and `StateChange`: the values with
 which a session reports the states of its nodes (`session.state(node)`,
-`session.on_state_change(fn)`).
+`session.on_state_change(fn)`), and `InputPolicy`, the policy of a type of
+input declared with `flow.set_input_policy(Type, policy)`.
 """
 
 from reed.composition.flow.flow_composition import Flow
+from reed.composition.flow.input_policy import InputPolicy
 from reed.composition.flow.trigger_policy import TriggerPolicy
 from reed.composition.node.artifact_descriptor import InputRole
 from reed.composition.node.collective import Collective
@@ -68,4 +70,5 @@ __all__ = [
     "NodeState",
     "NodeRecord",
     "StateChange",
+    "InputPolicy",
 ]
