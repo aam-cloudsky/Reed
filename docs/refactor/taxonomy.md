@@ -52,19 +52,25 @@ An input whose most recent known value is read when the node fires, but whose ow
 
 ---
 
-## `feed()`, `push()`, `snapshot()`, `invoke()`
+## `feed()`, `push()`, `snapshot()`, and the events of Reed 3
 
 **`Session.feed(value)`**
 Introduces a value into the session directly, with origin `EXTERNAL`. Architecturally, `feed()` behaves like a node whose function is the identity transformation, triggered manually rather than by the eligibility cascade, in the same sense that a `MANUAL`-policy node is never eligible via the cascade and fires only on explicit request. It never evaluates eligibility or fires any node on its own (invariant 31).
 
 **`Session.push()`**
-Drives every currently dirty node to quiescence: one bounded propagation. Returns `None` (invariant 32).
+Offers the staged values to the queue of the session as one input event and returns `True` at once, or `False` if the event is refused (Reed 3, I-4). The consumer, on the thread of Reed, later drives every currently dirty node to quiescence for that event: one bounded propagation. In Reed 2 it ran the propagation itself and returned `None` (invariant 32, replaced).
 
 **`Session.snapshot()`**
-Returns the full current repository state as plain domain values, reflecting the moment it is called. A snapshot is an immutable, off-to-the-side observation of state. It stands outside the Session → Propagation → Firing hierarchy: it retains no history of earlier snapshots or pushes (invariant 33).
+Returns the full repository state as plain domain values, as published at the end of the last completed propagation (Reed 3, I-6). A snapshot is an immutable, off-to-the-side observation of state. It stands outside the Session → Propagation → Firing hierarchy: it retains no history of earlier snapshots or pushes (invariant 33).
 
 **`Session.invoke(value)`**
-`feed()`, then `push()`, then `snapshot()`, in one call. Makes the ordering of change, propagation, and observation explicit at the API boundary.
+Removed in Reed 3. It fed, pushed and returned the snapshot in one call; once push returns at once, that has no meaning.
+
+**Event, submission, quiescence (Reed 3)**
+An *event* is what enters the queue of a session: an input admitted by `push()`, and later the result of a task. Every admitted push has a *submission number*, carried by every event it causes. The session is *quiescent* when its queue is empty and no node is running; Reed announces it through `on_state_change`. See docs/refactor/architectural_invariants.md, I-1 to I-20.
+
+**`Session.on_change(Type, fn)`, `Session.on_state_change(fn)`, `Session.state(node)`, `Session.close()`**
+The subscription to the commits of a type, the subscription to the changes of state (nodes, drops, errors, quiescence), the record of a node, and the end of a session (Reed 3).
 
 ---
 

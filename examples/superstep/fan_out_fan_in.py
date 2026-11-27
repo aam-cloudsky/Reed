@@ -10,6 +10,11 @@ barrier that closes their superstep: `average` never sees a partial set.
 
 from dataclasses import dataclass
 from reed import Collective, Flow, InstanceKey
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from reed_wait import Waiter  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,7 @@ flow.add(average)
 
 if __name__ == "__main__":
     session = flow.session(observability="silent")
+    session_waiter = Waiter(session)
     session.feed_instances(
         {
             InstanceKey(key="north"): Reading(1.0),
@@ -51,7 +57,8 @@ if __name__ == "__main__":
             InstanceKey(key="east"): Reading(3.0),
         }
     )
-    session.push()
+    session_waiter.push()
 
     print("average:", session.snapshot()[Average])
     assert session.snapshot()[Average] == Average(4.0)
+    session.close()

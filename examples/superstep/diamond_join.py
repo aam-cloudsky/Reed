@@ -9,6 +9,11 @@ both, and always sees two values derived from the same price.
 from dataclasses import dataclass
 
 from reed import Flow
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from reed_wait import Waiter  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -53,8 +58,10 @@ flow.add(quote)
 
 if __name__ == "__main__":
     session = flow.session(observability="silent")
+    session_waiter = Waiter(session)
     for price in (100.0, 200.0):
         session.feed(Price(price))
-        session.push()
+        session_waiter.push()
 
     assert session.snapshot()[Quote] == Quote(200.0 * 1.1, 200.0 * 0.9)
+    session.close()

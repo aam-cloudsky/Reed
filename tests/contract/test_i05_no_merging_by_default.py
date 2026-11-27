@@ -5,7 +5,6 @@ two feeds before one push are one.
 
 from __future__ import annotations
 
-import pytest
 
 from _flows import A, B
 from reed import Flow, TriggerPolicy

@@ -5,7 +5,6 @@ number carried by the events it causes; each call of feed and push is atomic.
 
 from __future__ import annotations
 
-import pytest
 
 import threading
 from dataclasses import dataclass

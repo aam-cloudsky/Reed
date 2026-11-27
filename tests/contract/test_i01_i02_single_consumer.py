@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import threading
 
-import pytest
 
 from _flows import A, B, chain_and_fork
 from reed import Flow, TriggerPolicy

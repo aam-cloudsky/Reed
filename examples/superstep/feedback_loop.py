@@ -11,6 +11,11 @@ delay (u[k] = Kp * (r - y[k-1])).
 from dataclasses import dataclass
 
 from reed import Flow
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from reed_wait import Waiter  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -46,11 +51,13 @@ flow.add(plant)
 
 if __name__ == "__main__":
     session = flow.session(observability="silent")
+    session_waiter = Waiter(session)
     session.feed(Measurement(0.0))
 
     for k in range(1, 6):
         session.feed(Tick(k))
-        session.push()
+        session_waiter.push()
         print(f"k={k}  y={session.snapshot()[Measurement]}")
 
     assert session.snapshot()[Measurement] == Measurement(9.6875)
+    session.close()

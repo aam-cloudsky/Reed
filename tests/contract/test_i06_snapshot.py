@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 
-import pytest
 
 from _flows import A, B, C, chain_and_fork
 from support.settle import settle

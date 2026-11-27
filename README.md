@@ -47,20 +47,21 @@ def compute(text: Text) -> TextSize:
     return TextSize(len(text.value))
 
 
+flow = Flow()
+flow.add(compute)
+
+session = flow.session(observability="silent")  # starts the thread of Reed
 shown = threading.Event()
 
 
-def show_size(size: TextSize) -> None:
+def show(size: TextSize) -> None:
     print(size.value)
     shown.set()
 
 
-flow = Flow()
-flow.add(compute, on_output=show_size)
-
-session = flow.session(observability="silent")
-session.feed(Text("Hello Reed"))
-session.push()          # returns at once; Reed propagates on its own thread
+session.on_change(TextSize, show)  # subscribe first
+session.feed(Text("Hello Reed"))   # staged
+session.push()                     # True at once; Reed propagates on its own thread
 shown.wait(5)
 session.close()
 ```
@@ -76,12 +77,23 @@ base class or decorator requirement on domain types. A function's
 parameter and return type annotations are enough for Reed to infer the
 dependency between `compute`'s input and output.
 
-A `Session` is one execution of a `Flow`. `feed()` stores a value,
-`push()` propagates every pending change through the eligible
-downstream nodes until the graph settles, and `snapshot()` returns the
-committed values. `invoke(value)` does `feed` -> `push` -> `snapshot`
-in one call. `observability="silent"` turns off the default per-node
-terminal output.
+A `Session` is one execution of a `Flow`, with a thread of its own that
+runs Reed's event loop. `feed()` stages a value. `push()` offers the staged
+values to the session's queue as one event and returns `True` at once (or
+`False` if the session refuses it, for example after `close()`); Reed then
+propagates the change through the eligible downstream nodes until the graph
+settles. What happens is reported by events: `on_change(Type, fn)` calls
+`fn` with every new value of `Type`, `on_state_change(fn)` reports the
+states of the nodes, errors included, and the moment the session becomes
+quiescent. `snapshot()` returns the state of the last completed
+propagation, from any thread, and `state(node)` the record of one node.
+`close()` stops the session. `observability="silent"` turns off the default
+per-node terminal output.
+
+A node written with `def` runs on Reed's thread and must be fast: Reed
+reports a firing slower than 50 ms (`slow_firing_limit`). Version 3.0.0a1
+is the first stage of Reed 3; see `docs/refactor/architectural_invariants.md`
+(I-1 to I-20) for the contract and its state.
 
 ---
 
@@ -99,6 +111,10 @@ The `examples/` directory contains runnable scripts:
   the barrier commit of each superstep.
 - `observability_example.py`: tracing, instruments and provenance.
 
+The examples are scripts that read the state step by step; they wait for
+the quiescence after each push with a small helper of their own,
+`examples/reed_wait.py`, which uses only the events of the session.
+
 ---
 
 ## Features
@@ -109,6 +125,11 @@ The `examples/` directory contains runnable scripts:
 - Automatic, multi-hop incremental propagation: fan-out, multi-input
   joins and repeated updates, driven by `session.feed(...)` and
   `session.push()`.
+- An asynchronous engine: each session has its own thread and event loop,
+  a queue of events and one consumer; `push()` never waits, propagations
+  never overlap, and `snapshot()` is safe from any thread.
+- Events: `on_change`, `on_state_change`, `state(node)`, submission
+  numbers and announced quiescence.
 - Per-node `TriggerPolicy` (`ANY_INPUT_CHANGED`, `ALL_INPUTS_CHANGED`,
   `MANUAL`) governing execution eligibility.
 - `Sampled` inputs that are read but do not trigger a node.
@@ -117,7 +138,8 @@ The `examples/` directory contains runnable scripts:
 - Superstep execution with a barrier commit.
 - Optional `NodeContext` for node-local memory and access to the
   previous committed output.
-- Post-commit `on_output` observation, isolated from execution.
+- Post-commit `on_output` observation, isolated from execution and
+  delivered in order by a dispatcher of its own.
 - Observability: structured logging, execution traces, provenance and
   optional OpenTelemetry export (`pip install ".[otel]"`).
 

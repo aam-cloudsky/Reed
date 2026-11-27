@@ -6,12 +6,11 @@ dispatcher, outside the path of propagation.
 
 from __future__ import annotations
 
-import pytest
 
 import threading
 import time
 
-from _flows import A, B, C
+from _flows import A, B
 from reed import Flow, TriggerPolicy
 from support.settle import push_and_settle, settle
 

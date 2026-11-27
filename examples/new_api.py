@@ -28,6 +28,7 @@ allowed in this example.
 from dataclasses import dataclass
 
 from reed import Flow, NodeContext, TriggerPolicy
+from reed_wait import Waiter
 
 
 # ============================================================================
@@ -210,6 +211,8 @@ if __name__ == "__main__":
 
     session = flow.session()
 
+    session_waiter = Waiter(session)
+
     print()
 
     print("=" * 72)
@@ -221,7 +224,7 @@ if __name__ == "__main__":
             text="Python type annotations make reactive graphs elegant."
         )
     )
-    session.push()
+    session_waiter.push()
 
     print()
 
@@ -234,11 +237,11 @@ if __name__ == "__main__":
             text="Reed should propagate artifacts automatically."
         )
     )
-    session.push()
+    session_waiter.push()
 
-    # Required only to ensure asynchronous observational callbacks have
-    # completed before this standalone example exits.
-    session.wait_for_callbacks()
+    # Reed 3: the callbacks, async ones included, are run by the dispatcher
+    # of the session before the quiescence that the waiter waits for.
 
     if session.callback_failures:
         print("Callback failures:", session.callback_failures)
+    session.close()

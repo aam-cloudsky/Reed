@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from reed import Flow, NodeContext, TriggerPolicy
+from reed_wait import Waiter
 
 
 @dataclass(frozen=True)
@@ -128,18 +129,18 @@ flow.add(save_report)
 
 if __name__ == "__main__":
     session = flow.session()
+    session_waiter = Waiter(session)
 
     session.feed(
         RawText(text="Python type annotations make reactive graphs elegant.")
     )
-    session.push()
+    session_waiter.push()
 
     session.feed(
         RawText(text="Reed should propagate artifacts automatically.")
     )
-    session.push()
-
-    session.wait_for_callbacks()
+    session_waiter.push()
 
     if session.callback_failures:
         print("Callback failures:", session.callback_failures)
+    session.close()

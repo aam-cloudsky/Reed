@@ -54,6 +54,7 @@ from rich.console import Console
 from reed import Collective, Flow, InstanceKey, NodeContext
 from reed.observability.graph import render_provenance_tree
 from reed.observability.replay import load_provenance
+from reed_wait import Waiter
 
 
 # ============================================================================
@@ -164,6 +165,7 @@ def main() -> None:
     flow.add(perception)
     flow.add(fleet_summary)
     session = flow.session()
+    session_waiter = Waiter(session)
 
     print("=" * 78)
     print("Tick 1: three aircraft report altitude together, one shared DeltaT")
@@ -177,7 +179,7 @@ def main() -> None:
             TAIL_CHARLIE: AircraftState(altitude=3000.0),
         }
     )
-    session.push()
+    session_waiter.push()
 
     for tail in (TAIL_ALPHA, TAIL_BRAVO, TAIL_CHARLIE):
         obs = session.repository.get_artifact_record(Observation, instance=tail).value
@@ -187,7 +189,7 @@ def main() -> None:
     # separate FleetTick -- fed only now, after perception's own cascade
     # for this push() has already fully settled for every aircraft.
     session.feed(FleetTick())
-    session.push()
+    session_waiter.push()
     summary = session.repository.get_artifact_record(FleetSummary).value
     print(f"  fleet_summary: average_altitude={summary.average_altitude:.1f}  count={summary.count}")
 
@@ -197,7 +199,7 @@ def main() -> None:
     print("=" * 78)
 
     session.feed_instances({TAIL_ALPHA: AircraftState(altitude=1100.0)})
-    session.push()
+    session_waiter.push()
 
     obs_alpha = session.repository.get_artifact_record(Observation, instance=TAIL_ALPHA).value
     print(f"  N-ALPHA's own Observation: altitude={obs_alpha.altitude:.1f} (unchanged -- correct)")
@@ -215,7 +217,7 @@ def main() -> None:
 
     session.feed(DeltaT(seconds=2.0))
     session.feed_instances({TAIL_ALPHA: AircraftState(altitude=1300.0)})
-    session.push()
+    session_waiter.push()
 
     obs_alpha = session.repository.get_artifact_record(Observation, instance=TAIL_ALPHA).value
     print(f"  N-ALPHA: altitude={obs_alpha.altitude:.1f}  climb_rate={obs_alpha.climb_rate:+.1f}")
@@ -252,7 +254,7 @@ def main() -> None:
     session.remove_instance(Observation, TAIL_CHARLIE)
 
     session.feed(FleetTick())
-    session.push()
+    session_waiter.push()
     summary = session.repository.get_artifact_record(FleetSummary).value
     print(
         f"  fleet_summary after removal: average_altitude={summary.average_altitude:.1f}"
@@ -273,12 +275,13 @@ def main() -> None:
         obs_flow = Flow()
         obs_flow.add(perception)
         obs_session = obs_flow.session(storage_root=str(storage_root))
+        obs_session_waiter = Waiter(obs_session)
 
         obs_session.feed(DeltaT(seconds=1.0))
         obs_session.feed_instances(
             {TAIL_ALPHA: AircraftState(altitude=1000.0), TAIL_BRAVO: AircraftState(altitude=2000.0)}
         )
-        obs_session.push()
+        obs_session_waiter.push()
 
         run_dir = storage_root / "runs" / obs_session.execution_id
         rows = load_provenance(run_dir)

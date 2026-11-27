@@ -110,9 +110,39 @@ def record(out: Path) -> int:
     return int(code)
 
 
+# Tests renamed between Reed 2 and Reed 3 because the behavior they check
+# changed as the contract foresees (push returns a boolean, a push from a
+# callback is a new event, wait_for_callbacks is removed). Their sequences of
+# commits are compared under the old name.
+RENAMED = {
+    "tests/test_slice_22f_session_push.py::test_push_returns_true_when_the_submission_is_admitted":
+        "tests/test_slice_22f_session_push.py::test_push_returns_none",
+    "tests/test_superstep_execution.py::test_push_from_a_callback_is_a_new_event":
+        "tests/test_superstep_execution.py::test_push_from_inside_push_is_rejected",
+    "tests/test_slice_2f_on_output_dispatch.py::test_async_callback_failure_is_isolated":
+        "tests/test_slice_2f_on_output_dispatch.py::test_async_callback_failure_is_isolated_via_wait_for_callbacks",
+    "tests/test_slice_2f_on_output_dispatch.py::test_async_on_output_is_run_to_its_end_by_the_dispatcher":
+        "tests/test_slice_2f_on_output_dispatch.py::test_async_on_output_coroutine_is_not_awaited_before_wait_for_callbacks",
+    "tests/test_slice_2j_on_output_typing.py::test_async_on_output_still_dispatches":
+        "tests/test_slice_2j_on_output_typing.py::test_async_on_output_still_dispatches_via_wait_for_callbacks",
+}
+
+
+def _normalized(sequences: dict) -> dict:
+    """Apply RENAMED and drop the name of the test from the names of local nodes."""
+    out = {}
+    for key, sequence in sequences.items():
+        key = RENAMED.get(key, key)
+        out[key] = [
+            [re.sub(r"\.test_\w+\.<locals>\.", ".<test>.<locals>.", field) for field in line]
+            for line in sequence
+        ]
+    return out
+
+
 def compare(a_path: Path, b_path: Path) -> int:
-    a = json.loads(a_path.read_text())
-    b = json.loads(b_path.read_text())
+    a = _normalized(json.loads(a_path.read_text()))
+    b = _normalized(json.loads(b_path.read_text()))
     only_a = sorted(set(a) - set(b))
     only_b = sorted(set(b) - set(a))
     differ = []

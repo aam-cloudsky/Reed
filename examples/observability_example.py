@@ -46,6 +46,7 @@ from reed.observability.instrument import Instrument, InstrumentKind
 from reed.observability.query import query_recordings
 from reed.observability.replay import print_replay
 from reed.observability.terminal import print_trace
+from reed_wait import Waiter
 
 
 # ============================================================================
@@ -166,11 +167,12 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         storage_root = Path(tmp) / ".reed"
         session = flow.session(storage_root=str(storage_root))
+        session_waiter = Waiter(session)
 
         readings = [SensorReading(celsius=c) for c in (18.0, 22.5, 91.3, 19.8, 95.0)]
         for reading in readings:
             session.feed(reading)
-            session.push()
+            session_waiter.push()
 
         print(f"\nexecution_id = {session.execution_id}")
         print(f"flow_id      = {flow.flow_id}")
@@ -218,8 +220,9 @@ def main() -> None:
         # first via the same flow_id.
         # ------------------------------------------------------------------
         second_session = flow.session(storage_root=str(storage_root))
+        second_session_waiter = Waiter(second_session)
         second_session.feed(SensorReading(celsius=42.0))
-        second_session.push()
+        second_session_waiter.push()
 
         rows = query_recordings(storage_root, flow.flow_id)
         print(
@@ -253,7 +256,11 @@ def main() -> None:
         preset_flow.add(log_anomaly)
 
         preset_session = preset_flow.session(observability=preset)
-        snapshot = preset_session.invoke(SensorReading(celsius=91.3))
+
+        preset_session_waiter = Waiter(preset_session)
+        preset_session.feed(SensorReading(celsius=91.3))
+        preset_session_waiter.push()
+        snapshot = preset_session.snapshot()
         domain_results[preset] = snapshot[TrackedReading].celsius
 
     assert len(set(domain_results.values())) == 1, (
@@ -276,8 +283,9 @@ def main() -> None:
         silent_flow = Flow()
         silent_flow.add(track_temperature)
         silent_session = silent_flow.session(storage_root=str(silent_root), observability="silent")
+        silent_session_waiter = Waiter(silent_session)
         silent_session.feed(SensorReading(celsius=50.0))
-        silent_session.push()
+        silent_session_waiter.push()
 
         from reed.observability.replay import load_recordings
 
@@ -317,8 +325,9 @@ def main() -> None:
         o8_flow.add(track_temperature)
         o8_flow.add(detect_anomaly)
         o8_session = o8_flow.session(observability=preset)
+        o8_session_waiter = Waiter(o8_session)
         o8_session.feed(SensorReading(celsius=91.3))
-        o8_session.push()
+        o8_session_waiter.push()
 
     print("\n--- structured representation of the same events " + "-" * 10)
     captured_events: list[dict] = []
@@ -326,6 +335,7 @@ def main() -> None:
     o8_flow.add(track_temperature)
     o8_flow.add(detect_anomaly)
     o8_session = o8_flow.session(observability="silent")
+    o8_session_waiter = Waiter(o8_session)
     o8_session._presenter = CompositePresenter(
         [
             TerminalPresenter(resolve_presentation_policy("silent")),
@@ -333,7 +343,7 @@ def main() -> None:
         ]
     )
     o8_session.feed(SensorReading(celsius=91.3))
-    o8_session.push()
+    o8_session_waiter.push()
     import json as _json
 
     for event in captured_events:

@@ -10,10 +10,12 @@ the previous decorator/Parcel/bind/callable-Flow programming model:
     flow = Flow()
     flow.add(...)
 
-    session = flow.session()
+    session = flow.session()       # Reed 3: starts the thread of Reed
+    session.on_change(T, fn)       # subscribe to the commits of T
     session.feed(...)
-    session.push()
-    snapshot = session.snapshot()
+    session.push()                 # True at once; Reed propagates on its thread
+    snapshot = session.snapshot()  # the state of the last completed propagation
+    session.close()
 
 `Session` is also exported for direct construction/typing use (`session =
 flow.session()` already returns one; the export exists for callers who want

@@ -5,7 +5,6 @@ from __future__ import annotations
 import threading
 import time
 
-import pytest
 
 from _flows import A, B
 from reed import Flow, TriggerPolicy

@@ -5,15 +5,15 @@ A sampled input participates in node execution but does not trigger execution
 when it changes. Here, CalibrationOffset is sampled by calibrate,
 while RawReading is the triggering input.
 
-The example also demonstrates the two equivalent Session APIs:
+The example also demonstrates the Session API of Reed 3:
 
 session.feed(value)
-session.push()
-snapshot = session.snapshot()
+session.push()                  # returns True at once; Reed propagates on its own thread
+snapshot = session.snapshot()   # the state of the last completed propagation
 
-and the convenience form:
-
-snapshot = session.invoke(value)
+push() does not wait, so the script waits for the quiescence that follows
+each push with a small helper of the examples (reed_wait.Waiter), which uses
+only the events of the session.
 
 Snapshots preserve the artifact state captured at that point and are not
 affected by subsequent Session updates.
@@ -28,6 +28,7 @@ artifacts by their runtime types.
 from typing import Annotated
 
 from reed import Flow, Sampled, TriggerPolicy
+from reed_wait import Waiter
 
 
 # ============================================================================
@@ -78,8 +79,10 @@ flow.add(
 if __name__ == "__main__":
 
     session = flow.session()
+
+    session_waiter = Waiter(session)
     session.feed(CalibrationOffset(0.5))
-    session.push()
+    session_waiter.push()
 
     print()
     print("=" * 72)
@@ -88,7 +91,7 @@ if __name__ == "__main__":
 
     raw = 10
     session.feed(RawReading(raw))
-    session.push()
+    session_waiter.push()
     snap1 = session.snapshot()
 
     reading_calibrated = snap1.get(CalibratedReading)
@@ -97,14 +100,17 @@ if __name__ == "__main__":
 
     print()
     print("=" * 72)
-    print("Convenience API: invoke() performs feed → push → snapshot")
+    print("A second reading: the first snapshot is not affected")
     print("=" * 72)
 
     raw = 20
-    snap2 = session.invoke(RawReading(raw))
+    session.feed(RawReading(raw))
+    session_waiter.push()
+    snap2 = session.snapshot()
     reading_calibrated = snap2.get(CalibratedReading)
     if reading_calibrated:
         print("Raw Reading:", raw, "Reading Calibrated:", reading_calibrated)
 
     assert snap1[CalibratedReading] == 5.0
     assert snap2[CalibratedReading] == 10.0
+    session.close()

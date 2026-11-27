@@ -1,50 +1,73 @@
 """
-Session: one concrete execution of a `Flow`.
+Session: one concrete execution of a `Flow` (Reed 3, the asynchronous engine).
 
     flow = Flow()
     flow.add(...)
-    session = flow.session()
-    session.feed(value)          # stage a value
-    session.push()               # apply staged values, propagate to quiescence
-    snapshot = session.snapshot()
-    snapshot = session.invoke(value)   # feed -> push -> snapshot
+    session = flow.session()             # starts the thread and the loop of Reed
+    session.on_change(Result, show)      # subscribe first
+    session.feed(value)                  # stage a value
+    session.push()                       # True at once: the event is in the queue
+    snapshot = session.snapshot()        # the state of the last completed propagation
+    session.close()
 
 A `Session` owns everything specific to one execution, never shared with
 another `Session` of the same `Flow`: its repository (`ArtifactRepository`,
 the single source of truth for committed values), one `NodeSession` per
 node (node memory and last output), the freshness bookkeeping that decides
-which nodes fire, the staged operations, and its observability state
-(trace, recordings, provenance).
+which nodes fire, the staged operations, its queue of events, the record of
+the states of its nodes, its subscriptions, and its observability state
+(trace, recordings, provenance). It owns two threads: the thread of Reed,
+`reed-<execution id>`, which runs an asyncio event loop with the queue and
+its consumer, and the dispatcher of notifications, `reed-notify-<execution
+id>`. Both start with the session and end with `close()`.
 
-Contract
---------
+Contract (docs/refactor/architectural_invariants.md, I-1 to I-20)
+-----------------------------------------------------------------
 - **Staged input.** `feed()`, `feed_instances()` and `remove_instance()`
   only stage an operation keyed by (domain type, instance); the last
-  operation on a key wins and there is no queue. `push()` applies the
-  staged operations when it starts, so it works on what was fed before it
-  began. Anything fed during a `push()` waits for the next one.
-- **Supersteps.** `push()` runs the affected nodes in supersteps until no
-  node has pending freshness. Workers of one superstep read the state
-  committed before it; their outputs are committed together at the
-  superstep barrier. A node runs at most once per `push()`.
+  operation on a key wins. Each call is atomic; the staging is shared by
+  all threads (I-19).
+- **Push.** `push()` takes the staged operations and admits them as one
+  event of the queue, atomically, and returns True at once; it returns
+  False, leaving them staged, if the session is closed or the queue is full
+  (I-4). Every admitted push gets a submission number, carried by every
+  event it causes (I-18). push may be called from any thread, a node or a
+  callback included.
+- **Consumer.** One consumer on the thread of Reed takes one event at a
+  time and runs one propagation for it; it is the only writer of the
+  repository, and propagations never overlap (I-1, I-2).
+- **Supersteps.** A propagation runs the affected nodes in supersteps until
+  no node has pending freshness, as a push of Reed 2. Workers of one
+  superstep read the state committed before it; their outputs are committed
+  together at the superstep barrier. A node runs at most once per
+  propagation.
 - **Failure.** If a worker raises, or returns a value whose type is not its
   declared output type, nothing from that superstep is committed and the
   node memories touched by it are restored. Supersteps committed earlier in
-  the same `push()` stay committed.
+  the same propagation stay committed. The node is recorded as failed with
+  its error, reported by events; the error never leaves the thread of Reed,
+  and the consumer goes on (I-11).
 - **Triggering and sampled inputs.** A `Sampled` input is required to call
   the node but its arrival never fires the node by itself; `TriggerPolicy`
   decides eligibility over triggering inputs only.
-- **Threads.** A `Session` is meant to be driven from one thread. `push()`
-  calls from different threads are serialized, a `push()` from inside a
-  running `push()` raises `RuntimeError`, and `feed()` never blocks on a
-  running `push()`. `snapshot()` is not synchronized with a running
-  `push()`.
+- **Snapshot.** `snapshot()` returns the state published at the end of the
+  last completed propagation, never a partial one (I-6).
+- **Notifications.** Every commit is notified to the `on_output` of its
+  producer and to the subscribers of `on_change`, and every change of state
+  to the subscribers of `on_state_change`, by one dispatcher, in order,
+  outside the path of propagation; a failing callback is recorded in
+  `callback_failures` (I-7, I-8).
+- **Quiescence.** When the queue is empty and no node is running, Reed
+  announces quiescence with the number of the last submission processed
+  (I-11). Quiescence says nothing about success.
+- **Duration.** A def node must be fast; a firing above `slow_firing_limit`
+  is reported, never interrupted (I-10).
+- **Closing.** `close()` refuses new pushes, drops the events still queued,
+  ends the loop and its threads (I-12).
 """
 
 from __future__ import annotations
 
-import asyncio
-import inspect
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
