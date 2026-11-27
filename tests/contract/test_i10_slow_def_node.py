@@ -21,7 +21,6 @@ def fast(a: A) -> B:
     return B(a.value)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3, S7")
 def test_a_def_node_above_the_limit_is_reported(caplog):
     flow = Flow()
     flow.add(slow, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED)

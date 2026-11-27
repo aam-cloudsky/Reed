@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 import functools
+import logging
 import threading
 import time
 import types
@@ -86,6 +87,8 @@ from collections.abc import Mapping
 from reed.execution.instance_key import InstanceKey
 from reed.synchronization.artifact_repository import ArtifactRepository
 from reed.transportation.bus import Bus
+
+_logger = logging.getLogger("reed")
 
 if TYPE_CHECKING:
     from reed.composition.flow.flow_composition import Flow
@@ -167,9 +170,17 @@ class Session:
         storage_root: str | None = None,
         observability: "str | PresentationPolicy | None" = None,
         queue_size: int = 1000,
+        slow_firing_limit: float = 0.05,
     ) -> None:
         if queue_size < 1:
             raise ValueError("queue_size must be a positive integer.")
+        if slow_firing_limit <= 0:
+            raise ValueError("slow_firing_limit must be a positive number of seconds.")
+        # Reed 3 (I-10): a def node runs inline on the thread of Reed and
+        # must be fast. Every firing is measured; one above this limit, in
+        # seconds, is reported (a warning on the logger "reed" and a "slow"
+        # event in the trace), never interrupted.
+        self._slow_firing_limit = slow_firing_limit
         self._flow = flow
         self._repository = ArtifactRepository(bus=Bus.create())
         self._node_sessions: dict[FlowNode, NodeSession] = {}
@@ -1307,6 +1318,8 @@ class Session:
             if firing_lock is not None:
                 firing_lock.release()
         duration = time.monotonic() - start_time
+        if duration > self._slow_firing_limit:
+            self._report_slow_firing(flow_node, duration)
         self._record_trace_event("node_finished", identity)
         self._safe_presenter_call(
             self._presenter.on_node_finished, identity, depth=depth, duration=duration
@@ -1641,6 +1654,18 @@ class Session:
                 state=state,
                 error=error,
             )
+        )
+
+    def _report_slow_firing(self, flow_node: "FlowNode", duration: float) -> None:
+        """Report a def node above the limit of the session (I-10); never interrupts it."""
+        self._record_session_trace("slow", self._current_submission, flow_node.node_id)
+        _logger.warning(
+            "Reed: the def node %s took %.1f ms, above the limit of %.1f ms of "
+            "its session (a slow firing delays every event behind it; move long "
+            "work to an async def node).",
+            flow_node.node_id,
+            duration * 1000,
+            self._slow_firing_limit * 1000,
         )
 
     def _report_failure(self, flow_node: "FlowNode", exc: BaseException) -> None:

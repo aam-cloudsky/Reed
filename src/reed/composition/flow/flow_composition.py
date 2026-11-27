@@ -269,6 +269,7 @@ class Flow:
         storage_root: str | None = None,
         observability: "str | PresentationPolicy | None" = None,
         queue_size: int = 1000,
+        slow_firing_limit: float = 0.05,
     ) -> Session:
         """
         Create a new `Session` -- one concrete execution instance of this
@@ -280,17 +281,18 @@ class Flow:
         `session()` can be called again, after any number of prior
         `session()` calls.
 
-        The returned `Session` cannot yet execute meaningful computation.
-        `NodeSession` exists as of Slice 2B as an ownership boundary
-        only (`session.node_session(...)`); commit semantics and callback
-        dispatch remain Milestone 2C-2G -- see
-        `reed/execution/session.py`'s and
-        `reed/execution/node_session.py`'s module docstrings for the
-        exact scope.
+        Reed 3: the session starts its own thread and event loop, and its
+        dispatcher of notifications; it is quiescent and empty when it is
+        returned, and `close()` ends it. `queue_size` bounds the events
+        waiting in its queue (a push beyond it returns False);
+        `slow_firing_limit`, in seconds, is the duration above which a
+        firing of a def node is reported (I-10). See
+        `reed/execution/session.py` for the contract.
         """
         return Session(
             self,
             storage_root=storage_root,
             observability=observability,
             queue_size=queue_size,
+            slow_firing_limit=slow_firing_limit,
         )
