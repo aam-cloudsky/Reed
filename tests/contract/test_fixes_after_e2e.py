@@ -24,7 +24,6 @@ ANY = TriggerPolicy.ANY_INPUT_CHANGED
 
 # --- F1: the snapshot seen by a callback ------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F1")
 def test_a_callback_finds_in_the_snapshot_at_least_the_value_notified():
     import time
 

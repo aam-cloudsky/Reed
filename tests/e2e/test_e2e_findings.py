@@ -201,7 +201,6 @@ def test_require_current_blocks_only_on_its_own_instance():
 
 # --- 3. Notifications and snapshot -----------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F1")
 def test_a_callback_of_on_change_sees_its_value_in_the_snapshot():
     """In Reed 2 an on_output could read snapshot() and find the value just
     committed. In Reed 3 the notification may be delivered before the

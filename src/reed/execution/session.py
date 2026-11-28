@@ -394,6 +394,10 @@ class Session:
         # completed propagation. Replacing one reference is atomic, so
         # snapshot() can return it from any thread.
         self._published: Snapshot = Snapshot({})
+        # Reed 3 (correction F1): the notifications produced by a propagation
+        # are held until its snapshot is published.
+        self._holding_notifications = False
+        self._held_notifications: list = []
         self._reported_error: BaseException | None = None
         self._subscribe_lock = threading.Lock()
         self._state_subscribers: tuple[Callable[[StateChange], object], ...] = ()
@@ -1029,6 +1033,7 @@ class Session:
         """One propagation for one input event; never raises (I-11)."""
         self._current_submission = event.submission
         self._current_cancellable = event.cancellable
+        self._hold_notifications()
         try:
             self._apply_operations(event.operations)
             self._run_plan(self._propagation_plan())
@@ -1045,8 +1050,33 @@ class Session:
             self._after_propagation()
 
     def _after_propagation(self) -> None:
-        """Publish the state of the completed propagation (I-6)."""
+        """
+        Publish the state of the completed propagation (I-6), then hand its
+        notifications to the dispatcher, in the order they were produced
+        (I-7, I-8). A callback therefore finds in `snapshot()` at least the
+        state that the propagation notifying it committed.
+        """
         self._published = Snapshot.from_repository(self._repository)
+        held, self._held_notifications = self._held_notifications, []
+        self._holding_notifications = False
+        for callback, argument in held:
+            self._dispatcher.post(callback, argument)
+
+    def _hold_notifications(self) -> None:
+        """Start a propagation: its notifications wait for its snapshot."""
+        self._holding_notifications = True
+
+    def _notify(self, callback: "Callable[[Any], object]", argument: object) -> None:
+        """
+        Queue one notification. During a propagation, on the thread of Reed,
+        it is held until the snapshot of that propagation is published;
+        otherwise (a push from another thread, closing) it goes to the
+        dispatcher at once.
+        """
+        if self._holding_notifications and self._reed_thread.is_current:
+            self._held_notifications.append((callback, argument))
+        else:
+            self._dispatcher.post(callback, argument)
 
     def _announce_quiescence_if_idle(self) -> None:
         """Announce quiescence if the queue is empty and no node is running (I-11)."""
@@ -1879,6 +1909,7 @@ class Session:
         key = (firing.flow_node, firing.instance)
         self._current_submission = event.submission
         self._current_cancellable = firing.cancellable
+        self._hold_notifications()
         try:
             self._held_results.setdefault(key, {})[firing.number] = event
             held = self._held_results[key]
@@ -2319,7 +2350,7 @@ class Session:
 
     def _post_state_change(self, change: StateChange) -> None:
         for subscriber in self._state_subscribers:
-            self._dispatcher.post(subscriber, change)
+            self._notify(subscriber, change)
 
     def _set_node_state(
         self,
@@ -2401,9 +2432,9 @@ class Session:
         if producer is None:
             producer = self._flow.dependency_graph.producer_of(domain_type)
         if producer is not None and producer.on_output is not None:
-            self._dispatcher.post(producer.on_output, value)
+            self._notify(producer.on_output, value)
         for subscriber in self._change_subscribers.get(domain_type, ()):
-            self._dispatcher.post(subscriber, value)
+            self._notify(subscriber, value)
 
     def close(self) -> None:
         """
