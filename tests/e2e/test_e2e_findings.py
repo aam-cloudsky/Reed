@@ -168,7 +168,6 @@ def test_e2e_async_workers_per_instance_and_collective_fan_in():
     )
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F2")
 def test_require_current_blocks_only_on_its_own_instance():
     """A consumer of instance A should not wait for a task of instance B."""
     gate = threading.Event()
@@ -243,7 +242,6 @@ def test_a_callback_of_on_change_sees_its_value_in_the_snapshot():
 
 # --- 4. Failures and policies ------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F2")
 def test_require_current_after_an_upstream_failure():
     """When the task upstream fails, is the consumer fired with a stale input?"""
     calls: list = []

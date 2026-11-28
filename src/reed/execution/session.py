@@ -376,8 +376,13 @@ class Session:
         # chain stays busy for admission until the result is committed.
         self._unfinished: dict[FlowNode, int] = {}
         self._unfinished_keys: dict[tuple[FlowNode, InstanceKey], int] = {}
+        # Correction F2: the outcome of the last call of each (node,
+        # instance), and the consumers that require current inputs and are
+        # blocked now, with the reason.
+        self._last_outcome: dict[tuple[FlowNode, InstanceKey], NodeState] = {}
+        self._blocked: dict[tuple[FlowNode, InstanceKey], str] = {}
         self._tasks_running = 0
-        self._displayed: dict[FlowNode, NodeState] = {}
+        self._displayed: dict[FlowNode, tuple[NodeState, str | None]] = {}
         self._ancestors: dict[FlowNode, frozenset] = {}
         self._ancestors_size = -1
         # Stage 3: whether the event being processed lets a newer firing
@@ -1214,6 +1219,12 @@ class Session:
                         InstanceKey.singleton(), set()
                     ).add(domain_type)
 
+        # Correction F2: a consumer blocked for this instance is not any more,
+        # once its pending inputs of this type are gone.
+        for flow_node, key in [k for k in self._blocked if k[1] == instance]:
+            if not any(self._fresh_since_last_firing.get(flow_node, {}).get(key, ())):
+                self._set_blocked(flow_node, key, None)
+
         return removed
 
     def node_session(self, node: Callable) -> NodeSession:
@@ -1595,10 +1606,15 @@ class Session:
         """Coverage and `TriggerPolicy` eligibility for one (node, instance)."""
         if not self._is_fully_covered(flow_node, instance=instance):
             return False
-        if flow_node.require_current and self._upstream_unfinished(flow_node):
-            # Reed 3, S19: the consumer requires current inputs; its
-            # freshness is kept, and it fires once the tasks upstream end.
-            return False
+        if flow_node.require_current:
+            # Reed 3, S19 and correction F2: the consumer requires current
+            # inputs; while one is blocked its freshness is kept, and it
+            # fires once the chain above it settles.
+            reason = self._input_blocked(flow_node, instance)
+            if reason is not None:
+                self._set_blocked(flow_node, instance, reason)
+                return False
+            self._set_blocked(flow_node, instance, None)
         # Freshness only ever holds TRIGGERING-role types (`_record_input`),
         # so any fresh type is a valid "arrived" type for the policy check.
         fresh = self._effective_fresh_types(flow_node, instance=instance)
@@ -1626,12 +1642,14 @@ class Session:
         # output", NodeSession.commit).
         checkpoints: list[tuple[NodeSession, InstanceKey, object]] = []
         current: "FlowNode | None" = None
+        current_instance: "InstanceKey | None" = None
         try:
             for flow_node in flow_nodes:
                 for instance in self._candidate_instances(flow_node):
                     if not self._is_ready_worker(flow_node, instance):
                         continue
                     current = flow_node
+                    current_instance = instance
                     if flow_node.is_async:
                         # Reed 3, S11: an async def node is started as a task
                         # at the barrier, with the values of this moment.
@@ -1673,9 +1691,11 @@ class Session:
             # the siblings that ran in this superstep had their results
             # rolled back with it, so their calls count as cancelled.
             if current is not None:
+                self._last_outcome[(current, current_instance)] = NodeState.FAILED
                 self._report_failure(current, exc)
                 for firing in staged:
                     if isinstance(firing, _StagedFiring) and firing.flow_node is not current:
+                        self._last_outcome[(firing.flow_node, firing.instance)] = NodeState.CANCELLED
                         self._set_node_state(firing.flow_node, NodeState.CANCELLED)
             raise
         return staged
@@ -1764,6 +1784,7 @@ class Session:
             )
             node_session.commit(record, instance=firing.instance)
             committed.append((firing, record))
+            self._last_outcome[(firing.flow_node, firing.instance)] = NodeState.RETURNED
             self._set_node_state(
                 firing.flow_node, NodeState.RETURNED, revision=record.version.number
             )
@@ -1940,6 +1961,14 @@ class Session:
         """Commit, fail, cancel or drop one ended firing, in its turn."""
         firing = event.firing
         flow_node = firing.flow_node
+        key = (flow_node, firing.instance)
+        self._last_outcome[key] = (
+            NodeState.CANCELLED
+            if firing.overtaken or event.outcome == "cancelled"
+            else NodeState.FAILED
+            if event.outcome == "failed"
+            else NodeState.RETURNED
+        )
         if firing.overtaken:
             if event.outcome == "value":
                 self._record_session_trace("dropped", firing.submission, flow_node.node_id)
@@ -2007,14 +2036,105 @@ class Session:
             cached = self._ancestors[flow_node] = frozenset(seen)
         return cached
 
-    def _upstream_unfinished(self, flow_node: "FlowNode") -> bool:
-        """Whether a task upstream of `flow_node` has started and its end is not processed."""
-        with self._pending_lock:
-            if not any(self._unfinished.values()):
-                return False
-            return any(
-                self._unfinished.get(ancestor, 0) > 0 for ancestor in self._ancestors_of(flow_node)
+    def _input_blocked(self, flow_node: "FlowNode", instance: InstanceKey) -> "str | None":
+        """
+        Why `flow_node`, which requires current inputs, may not fire for
+        `instance` now, or None (correction F2, the rule recommended on
+        2026-11-28).
+
+        Each input it reads -- the instance it resolves to, or every instance
+        of a Collective input -- is followed up its chain through the
+        revisions its record keeps (`dependencies`, `dependency_instances`,
+        S17). An input blocks if, anywhere on that chain, the producer has a
+        call started and not yet processed for that instance ("input
+        pending"), or its last call for that instance did not commit a value,
+        having failed or been cancelled ("input not current"). A producer
+        that simply did not fire (its own trigger policy declined) does not
+        block. The node's own type, read as a Sampled self-input, is a unit
+        delay and is not followed.
+        """
+        singleton = InstanceKey.singleton()
+        own_type = flow_node.produced_artifact.domain_type
+        seen: set = set()
+        for descriptor in flow_node.consumed_artifacts:
+            domain_type = descriptor.domain_type
+            if domain_type is own_type:
+                continue
+            producer = self._flow.dependency_graph.producer_of(domain_type)
+            if descriptor.is_collective:
+                # Every instance committed, and every instance whose first
+                # value is still being produced.
+                keys = list(self._repository.get_all_artifact_records(domain_type).keys())
+                with self._pending_lock:
+                    keys += [
+                        key
+                        for (node, key), count in self._unfinished_keys.items()
+                        if node is producer and count > 0 and key not in keys
+                    ]
+            elif (
+                instance != singleton
+                and self._repository.get_artifact_record(domain_type, instance=instance) is None
+            ):
+                # Not yet committed for this instance: it may come for this
+                # instance, or be read from the singleton (broadcast).
+                keys = [instance, singleton]
+            else:
+                keys = [instance]
+            for key in keys:
+                reason = self._chain_blocked(domain_type, key, seen)
+                if reason is not None:
+                    return reason
+        return None
+
+    def _chain_blocked(self, domain_type: type, instance: InstanceKey, seen: set) -> "str | None":
+        if (domain_type, instance) in seen:
+            return None
+        seen.add((domain_type, instance))
+        producer = self._flow.dependency_graph.producer_of(domain_type)
+        if producer is not None:
+            with self._pending_lock:
+                pending = self._unfinished_keys.get((producer, instance), 0) > 0
+            if pending:
+                return "input pending"
+            if self._last_outcome.get((producer, instance)) in (
+                NodeState.FAILED,
+                NodeState.CANCELLED,
+            ):
+                return "input not current"
+        record = self._repository.get_artifact_record(domain_type, instance=instance)
+        if record is None:
+            return None
+        singleton = InstanceKey.singleton()
+        for dependency in record.dependencies:
+            if dependency is domain_type:
+                continue
+            reason = self._chain_blocked(
+                dependency,
+                record.provenance.dependency_instances.get(dependency, singleton),
+                seen,
             )
+            if reason is not None:
+                return reason
+        return None
+
+    def _set_blocked(
+        self, flow_node: "FlowNode", instance: InstanceKey, reason: "str | None"
+    ) -> None:
+        """Record whether a consumer is blocked for `instance`; report the change."""
+        key = (flow_node, instance)
+        if reason is None:
+            if self._blocked.pop(key, None) is not None:
+                self._report_state(flow_node)
+            return
+        if self._blocked.get(key) != reason:
+            self._blocked[key] = reason
+            self._report_state(flow_node)
+
+    def _blocked_reason(self, flow_node: "FlowNode") -> "str | None":
+        for (node, _), reason in self._blocked.items():
+            if node is flow_node:
+                return reason
+        return None
 
     def _displayed_state(self, flow_node: "FlowNode") -> NodeState:
         if self._running_tasks.get(flow_node, 0) > 0:
@@ -2022,6 +2142,8 @@ class Session:
         if self._tasks_running and any(
             self._running_tasks.get(ancestor, 0) > 0 for ancestor in self._ancestors_of(flow_node)
         ):
+            return NodeState.WAITING
+        if self._blocked and self._blocked_reason(flow_node) is not None:
             return NodeState.WAITING
         record = self._node_records.get(flow_node)
         return record.state if record is not None else NodeState.IDLE
@@ -2033,9 +2155,13 @@ class Session:
 
     def _report_state(self, flow_node: "FlowNode", error: "BaseException | None" = None) -> None:
         state = self._displayed_state(flow_node)
-        if self._displayed.get(flow_node, NodeState.IDLE) is state and error is None:
+        detail = None
+        if state is NodeState.WAITING:
+            detail = self._blocked_reason(flow_node) or "upstream task running"
+        previous = self._displayed.get(flow_node, (NodeState.IDLE, None))
+        if previous == (state, detail) and error is None:
             return
-        self._displayed[flow_node] = state
+        self._displayed[flow_node] = (state, detail)
         self._post_state_change(
             StateChange(
                 kind="node",
@@ -2043,6 +2169,7 @@ class Session:
                 node=flow_node.definition.function,
                 state=state,
                 error=error,
+                detail=detail,
             )
         )
 

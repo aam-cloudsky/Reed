@@ -69,7 +69,6 @@ def _chain_with_failing_task(service):
     return flow, calls, d
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F2")
 def test_a_consumer_waits_behind_a_failed_call_and_recovers():
     service = FakeService()
     flow, calls, d = _chain_with_failing_task(service)
@@ -106,7 +105,6 @@ def test_a_consumer_waits_behind_a_failed_call_and_recovers():
     assert session.state(d).state is reed.NodeState.RETURNED
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F2")
 def test_a_consumer_waits_only_for_the_tasks_of_its_own_instance():
     gate = threading.Event()
 
