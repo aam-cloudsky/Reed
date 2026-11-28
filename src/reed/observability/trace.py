@@ -54,7 +54,9 @@ class TraceEvent:
     dropped), `"slow"` (a def node above the limit of the session) and
     `"quiescent"` (the queue empty and no node running). For these, the node
     fields are empty unless the event concerns one node. Every event carries the
-    number of the submission that caused it, `submission` (I-18). Both
+    number of the submission that caused it, `submission` (I-18), and some an
+    explanation, `detail`: the reason and the types of a refusal, the submission
+    a merged push went into. Both
     carry the same `node_execution_id`/`node_id`/`execution_seq` identity fields
     Recordings and Provenance events already carry (docs/refactor/observability_design.md
     Section 13.1) -- Level 1 is correlated by the same identity, not a separate one.
@@ -72,6 +74,7 @@ class TraceEvent:
     execution_seq: int
     timestamp: float
     submission: int | None = None
+    detail: str | None = None
 
 
 class ExecutionTrace:

@@ -257,3 +257,71 @@ def test_an_abandoned_session_with_a_running_task_ends_it():
         gc.collect()
     wait_until(lambda: not thread.is_alive())
     assert service.cancelled == [1]
+
+
+# --- F4: the bound of the queue and the detail of refusals --------------------
+
+def test_the_results_of_tasks_do_not_count_in_the_bound_of_the_queue():
+    """Three tasks end together, so three results wait in the queue; a push
+    made right then (from a fourth task, on the loop, deterministic by the
+    order of asyncio) must be admitted with queue_size=1: results cannot be
+    refused, so only pushes count."""
+    import asyncio
+
+    holder: dict = {}
+
+    async def r(a: A) -> B:
+        event = holder.setdefault("event", asyncio.Event())
+        holder["ready"] = holder.get("ready", 0) + 1
+        await event.wait()
+        if a.value == 4:
+            await asyncio.sleep(0)  # the done callbacks of the other three run first
+            holder["queued"] = len(holder["session"]._events)
+            holder["session"].feed(C(1))
+            holder["pushed"] = holder["session"].push()
+        return B(a.value)
+
+    flow = Flow()
+    flow.add(r, trigger_policy=ANY)
+    session = flow.session(observability="silent", queue_size=1)
+    holder["session"] = session
+    session.feed_instances({InstanceKey(k): A(k) for k in (1, 2, 3, 4)})
+    session.push()
+    wait_until(lambda: holder.get("ready") == 4)
+    session._reed_thread.loop.call_soon_threadsafe(holder["event"].set)
+    wait_until(lambda: "pushed" in holder)
+    settle(session)
+    assert holder["queued"] == 3
+    assert holder["pushed"] is True
+
+
+def test_a_refusal_and_a_merge_are_traced_with_their_detail():
+    gate, started = threading.Event(), threading.Event()
+
+    def hold(d: D) -> C:
+        started.set()
+        assert gate.wait(5)
+        return C(d.value)
+
+    def b(a: A) -> B:
+        return B(a.value)
+
+    flow = Flow()
+    flow.add(hold, trigger_policy=ANY)
+    flow.add(b, trigger_policy=ANY)
+    session = flow.session(observability="silent", queue_size=1)
+    session.feed(D(0))
+    session.push()
+    assert started.wait(5)
+    session.feed(A(1))
+    session.push()
+    session.feed(A(2))
+    session.push()  # merged
+    session.feed(D(1))
+    assert session.push() is False  # full
+    gate.set()
+    settle(session)
+    events = {e.event_type: e for e in session.trace.events if e.event_type in ("refused", "merged")}
+    assert events["refused"].detail.startswith("queue full")
+    assert "D" in events["refused"].detail
+    assert events["merged"].detail == "merged into submission 3"

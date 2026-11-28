@@ -403,6 +403,9 @@ class Session:
         # admitted pushes (I-18); `_current_submission` is the number of the
         # event being processed, carried by every event it causes.
         self._queue_size = queue_size
+        # Correction F4: the bound counts only the pushes waiting in the
+        # queue; the results of tasks cannot be refused and do not count.
+        self._queued_inputs = 0
         self._events: deque[_InputEvent] = deque()
         self._submission_counter = 0
         self._current_submission: int | None = None
@@ -865,10 +868,11 @@ class Session:
                 and tail.mergeable
                 and tail.types == types
             )
-            if reason is None and not merge and len(self._events) >= self._queue_size:
+            if reason is None and not merge and self._queued_inputs >= self._queue_size:
                 reason = "queue full"
             if reason is not None:
-                self._record_session_trace("refused", None)
+                names = ", ".join(sorted(f"{t.__module__}.{t.__qualname__}" for t in types))
+                self._record_session_trace("refused", None, detail=f"{reason}: {names}")
                 return False
             operations, self._pending = self._pending, {}
             self._submission_counter += 1
@@ -886,7 +890,9 @@ class Session:
                 self._events[-1] = _InputEvent(
                     submission, merged_operations, types, mergeable=True, cancellable=True
                 )
-                self._record_session_trace("merged", tail.submission)
+                self._record_session_trace(
+                    "merged", tail.submission, detail=f"merged into submission {submission}"
+                )
                 self._post_state_change(
                     StateChange(
                         kind="dropped",
@@ -901,6 +907,7 @@ class Session:
                 self._events.append(
                     _InputEvent(submission, operations, types, mergeable, cancellable)
                 )
+                self._queued_inputs += 1
             schedule = not self._drain_scheduled
             self._drain_scheduled = True
         self._check_admissions()
@@ -972,7 +979,7 @@ class Session:
                 and tail.mergeable
                 and tail.types == frozenset({domain_type})
             )
-            if not would_merge and len(self._events) >= self._queue_size:
+            if not would_merge and self._queued_inputs >= self._queue_size:
                 reason = "queue full"
         return PushAdmission(
             domain_type=domain_type,
@@ -1079,6 +1086,7 @@ class Session:
             event = self._events.popleft()
             if isinstance(event, _InputEvent):
                 self._processing_types = event.types
+                self._queued_inputs -= 1
         if isinstance(event, _ResultEvent):
             self._process_result(event)
         else:
@@ -2461,7 +2469,12 @@ class Session:
         )
 
     def _record_session_trace(
-        self, event_type: TraceEventType, submission: "int | None", node_id: str = ""
+        self,
+        event_type: TraceEventType,
+        submission: "int | None",
+        node_id: str = "",
+        *,
+        detail: "str | None" = None,
     ) -> None:
         """Record one event of the session itself in the trace (Reed 3, I-18)."""
         self._trace.record(
@@ -2474,6 +2487,7 @@ class Session:
                 execution_seq=0,
                 timestamp=time.time(),
                 submission=submission,
+                detail=detail,
             )
         )
 
@@ -2633,6 +2647,7 @@ class Session:
             self._finalizer.detach()
             dropped = list(self._events)
             self._events.clear()
+            self._queued_inputs = 0
         for event in dropped:
             self._record_session_trace("dropped", event.submission)
             self._post_state_change(
