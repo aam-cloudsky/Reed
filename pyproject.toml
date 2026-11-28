@@ -80,6 +80,8 @@ include = [
 testpaths = ["tests"]
 pythonpath = ["src", "tests"]
 timeout = 60
+# A session left unclosed is a leak (Reed 3, I-12): fail the suite on it.
+filterwarnings = ["error::ResourceWarning"]
 addopts = [
     "--cov=reed",
     "--cov-report=term-missing",

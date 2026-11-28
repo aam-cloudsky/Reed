@@ -58,16 +58,16 @@ class Dispatcher:
         finally:
             loop.close()
 
-    def stop(self, timeout: float = 10.0) -> None:
+    def stop(self, timeout: float = 10.0, *, wait: bool = True) -> None:
         """Deliver what is queued, then end the thread.
 
-        Called from a callback (the thread itself), the thread is asked to
-        end after the current callback and is not joined.
+        Called from a callback (the thread itself), or with `wait=False`, the
+        thread is asked to end after what is queued and is not joined.
         """
         if self._stopped:
             return
         self._stopped = True
         self._queue.put(_STOP)
-        if threading.current_thread() is self.thread:
+        if threading.current_thread() is self.thread or not wait:
             return
         self.thread.join(timeout)

@@ -202,7 +202,6 @@ def test_a_producer_that_declines_to_fire_does_not_block_its_consumers():
 
 # --- F3: the life cycle of a session ---------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F3")
 def test_a_session_is_a_context_manager_that_closes_on_error():
     def b(a: A) -> B:
         return B(a.value)
@@ -218,7 +217,6 @@ def test_a_session_is_a_context_manager_that_closes_on_error():
     assert not session._reed_thread.thread.is_alive()
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F3")
 def test_an_abandoned_session_warns_and_ends_its_threads():
     from conftest import untrack
 
@@ -238,7 +236,6 @@ def test_an_abandoned_session_warns_and_ends_its_threads():
     wait_until(lambda: not any(t.is_alive() for t in threads))
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F3")
 def test_an_abandoned_session_with_a_running_task_ends_it():
     from conftest import untrack
 

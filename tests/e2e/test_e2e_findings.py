@@ -367,7 +367,6 @@ def test_close_from_inside_an_async_node_does_not_hang():
     wait_until(lambda: not session._reed_thread.thread.is_alive(), 5)
 
 
-@pytest.mark.xfail(strict=True, reason="Reed 3 fixes, F3")
 def test_a_session_dropped_without_close_leaves_its_threads():
     from conftest import untrack
 
@@ -513,3 +512,40 @@ def test_many_submissions_with_the_ring_buffer_of_the_trace():
         session.feed(Sites(i))
         push_and_settle(session)
     assert session.snapshot().get(Plan) == Plan(599)
+
+
+def test_an_abandoned_session_in_a_cycle_with_its_callbacks_is_collected():
+    """A callback that refers to its own session makes a cycle; the garbage
+    collector must still collect it, since no thread holds the session."""
+    from conftest import untrack
+
+    def node(s: Sites) -> Plan:
+        return Plan(s.n)
+
+    flow = Flow()
+    flow.add(node, trigger_policy=ANY)
+    session = flow.session(observability="silent")
+    untrack(session)
+    session.on_change(Plan, lambda p: session.snapshot())
+    session.feed(Sites(1))
+    push_and_settle(session)
+    threads = [session._reed_thread.thread, session._dispatcher.thread]
+    with pytest.warns(ResourceWarning, match="unclosed"):
+        del session
+        gc.collect()
+    wait_until(lambda: not any(t.is_alive() for t in threads))
+
+
+def test_a_session_used_as_a_context_emits_no_warning(recwarn):
+    def node(s: Sites) -> Plan:
+        return Plan(s.n)
+
+    flow = Flow()
+    flow.add(node, trigger_policy=ANY)
+    with flow.session(observability="silent") as session:
+        session.feed(Sites(1))
+        push_and_settle(session)
+        assert session.snapshot().get(Plan) == Plan(1)
+    del session
+    gc.collect()
+    assert not [w for w in recwarn if issubclass(w.category, ResourceWarning)]

@@ -54,16 +54,24 @@ class ReedThread:
         """Schedule `callback` on the loop, from any thread."""
         self.loop.call_soon_threadsafe(callback)
 
-    def stop(self, timeout: float = 10.0) -> None:
+    def stop(self, timeout: float = 10.0, *, wait: bool = True) -> None:
         """Stop the loop, cancel what is left on it and join the thread.
 
         Called from the thread itself (a node or a task that closes its own
-        session), the loop is asked to stop and the thread is not joined: it
-        ends as soon as the current callback returns.
+        session), or with `wait=False` (the finalizer of an abandoned
+        session, which may run on any thread), the loop is asked to stop and
+        the thread is not joined: it ends as soon as the current callback
+        returns.
         """
         if not self.thread.is_alive():
             return
-        if self.is_current:
+        if self.is_current or not wait:
+            if not self.is_current:
+                try:
+                    self.loop.call_soon_threadsafe(self.loop.stop)
+                except RuntimeError:  # the loop is already closed
+                    pass
+                return
             self.loop.stop()
             return
         try:

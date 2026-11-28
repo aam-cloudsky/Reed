@@ -79,6 +79,8 @@ import time
 import types
 import typing
 import uuid
+import warnings
+import weakref
 from pathlib import Path
 
 from reed.composition.flow.trigger_policy import TriggerPolicy
@@ -236,6 +238,57 @@ class _ResultEvent:
     @property
     def submission(self) -> "int | None":
         return self.firing.submission
+
+
+async def _run_task(start: _TaskStart) -> object:
+    """
+    The task of one firing of an async def node: call the node with the
+    values it was started with (I-3), within the time limit of the node, if
+    it has one (stage 3). When the limit passes, the call is cancelled and
+    the task fails with `TimeoutError`. A module function, so that a running
+    task holds no reference to its session (correction F3).
+    """
+    call = start.flow_node.definition.function(**start.call_kwargs)
+    limit = start.flow_node.timeout
+    if limit is None:
+        return await call
+    try:
+        return await asyncio.wait_for(call, limit)
+    except TimeoutError:
+        raise TimeoutError(
+            f"{start.flow_node.node_id} passed its time limit of {limit} s"
+        ) from None
+
+
+def _drain_session(session_ref: "weakref.ref[Session]") -> None:
+    """Run the consumer of a session, if it still exists (correction F3)."""
+    session = session_ref()
+    if session is not None:
+        session._drain()
+
+
+def _task_done(session_ref: "weakref.ref[Session]", firing: "_Firing", task: "asyncio.Task") -> None:
+    """Hand the end of a task to its session, if it still exists (correction F3)."""
+    session = session_ref()
+    if session is not None:
+        session._on_task_done(firing, task)
+
+
+def _finalize_session(reed_thread: ReedThread, dispatcher: Dispatcher, execution_id: str) -> None:
+    """
+    Called when a session is collected without close() (correction F3): warn,
+    as Python does for an unclosed file, and end its threads. It never waits
+    for them, since it may run on one of them; the loop cancels its tasks as
+    it ends.
+    """
+    warnings.warn(
+        f"unclosed Session {execution_id}: use 'with flow.session() as session:' "
+        "or call session.close()",
+        ResourceWarning,
+        stacklevel=2,
+    )
+    reed_thread.stop(wait=False)
+    dispatcher.stop(wait=False)
 
 
 @dataclass(frozen=True)
@@ -428,6 +481,13 @@ class Session:
             f"reed-notify-{self._execution_id[:8]}", self.callback_failures
         )
         self._reed_thread = ReedThread(f"reed-{self._execution_id[:8]}")
+        # Correction F3: the threads hold no reference to the session, so an
+        # abandoned session can be collected; this finalizer then warns and
+        # ends them. close() detaches it.
+        self._finalizer = weakref.finalize(
+            self, _finalize_session, self._reed_thread, self._dispatcher, self._execution_id
+        )
+        self._finalizer.atexit = False
 
     @property
     def flow(self) -> Flow:
@@ -1001,7 +1061,7 @@ class Session:
 
     def _schedule_drain(self) -> None:
         try:
-            self._reed_thread.call_soon(self._drain)
+            self._reed_thread.call_soon(functools.partial(_drain_session, weakref.ref(self)))
         except RuntimeError:  # the loop was closed by close(); the event was dropped
             pass
 
@@ -1030,7 +1090,7 @@ class Session:
                 self._drain_scheduled = False
         self._check_admissions()
         if more:
-            self._reed_thread.loop.call_soon(self._drain)
+            self._reed_thread.loop.call_soon(functools.partial(_drain_session, weakref.ref(self)))
         else:
             self._announce_quiescence_if_idle()
 
@@ -1861,28 +1921,12 @@ class Session:
             self._unfinished_keys[key] = self._unfinished_keys.get(key, 0) + 1
             self._tasks_running += 1
         firing.task = self._reed_thread.loop.create_task(
-            self._task_body(start), name=f"reed-task-{start.flow_node.node_id}-{number}"
+            _run_task(start), name=f"reed-task-{start.flow_node.node_id}-{number}"
         )
-        firing.task.add_done_callback(functools.partial(self._on_task_done, firing))
+        firing.task.add_done_callback(
+            functools.partial(_task_done, weakref.ref(self), firing)
+        )
         self._refresh_node_states()
-
-    async def _task_body(self, start: _TaskStart) -> object:
-        """
-        The task: call the node with the values it was started with (I-3),
-        within the time limit of the node, if it has one (stage 3). When the
-        limit passes, the call is cancelled and the task fails with
-        `TimeoutError`.
-        """
-        call = start.flow_node.definition.function(**start.call_kwargs)
-        limit = start.flow_node.timeout
-        if limit is None:
-            return await call
-        try:
-            return await asyncio.wait_for(call, limit)
-        except TimeoutError:
-            raise TimeoutError(
-                f"{start.flow_node.node_id} passed its time limit of {limit} s"
-            ) from None
 
     def _on_task_done(self, firing: _Firing, task: "asyncio.Task") -> None:
         """Turn the end of a task into an event of the queue (I-3)."""
@@ -2563,6 +2607,14 @@ class Session:
         for subscriber in self._change_subscribers.get(domain_type, ()):
             self._notify(subscriber, value)
 
+    def __enter__(self) -> "Session":
+        """A session is a context manager: `with flow.session() as session:` (correction F3)."""
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        """Close the session; an exception raised in the block is not suppressed."""
+        self.close()
+
     def close(self) -> None:
         """
         Stop the session (Reed 3; the contract, Section 10, I-12).
@@ -2578,6 +2630,7 @@ class Session:
             if self._closed:
                 return
             self._closed = True
+            self._finalizer.detach()
             dropped = list(self._events)
             self._events.clear()
         for event in dropped:
