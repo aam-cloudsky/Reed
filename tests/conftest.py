@@ -25,6 +25,12 @@ def _tracking_init(self, *args, **kwargs):
     _created.append(self)
 
 
+def untrack(session) -> None:
+    """Stop holding `session`, so that a test can abandon it and let it be
+    collected (the tests of the life cycle of a session)."""
+    _created[:] = [s for s in _created if s is not session]
+
+
 session_module.Session.__init__ = _tracking_init
 
 
