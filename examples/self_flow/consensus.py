@@ -41,18 +41,17 @@ flow.add(consensus)
 if __name__ == "__main__":
     agents = [InstanceKey(key=name) for name in ("a", "b", "c")]
 
-    session = flow.session(observability="silent")
+    with flow.session(observability="silent") as session:
 
-    session_waiter = Waiter(session)
-    session.feed_instances(
-        dict(zip(agents, (Position(0.0), Position(30.0), Position(60.0))))
-    )
-    session.feed_instances({agent: Step(1) for agent in agents})
-    session_waiter.push()
+        session_waiter = Waiter(session)
+        session.feed_instances(
+            dict(zip(agents, (Position(0.0), Position(30.0), Position(60.0))))
+        )
+        session.feed_instances({agent: Step(1) for agent in agents})
+        session_waiter.push()
 
-    positions = session.snapshot().instances(Position)
-    for agent in agents:
-        print(agent.key, positions[agent].x)
+        positions = session.snapshot().instances(Position)
+        for agent in agents:
+            print(agent.key, positions[agent].x)
 
-    assert [positions[agent] for agent in agents] == [Position(30.0)] * 3
-    session.close()
+        assert [positions[agent] for agent in agents] == [Position(30.0)] * 3

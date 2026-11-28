@@ -166,70 +166,70 @@ def main() -> None:
     # ------------------------------------------------------------------
     with tempfile.TemporaryDirectory() as tmp:
         storage_root = Path(tmp) / ".reed"
-        session = flow.session(storage_root=str(storage_root))
-        session_waiter = Waiter(session)
+        with flow.session(storage_root=str(storage_root)) as session:
+            session_waiter = Waiter(session)
 
-        readings = [SensorReading(celsius=c) for c in (18.0, 22.5, 91.3, 19.8, 95.0)]
-        for reading in readings:
-            session.feed(reading)
-            session_waiter.push()
+            readings = [SensorReading(celsius=c) for c in (18.0, 22.5, 91.3, 19.8, 95.0)]
+            for reading in readings:
+                session.feed(reading)
+                session_waiter.push()
 
-        print(f"\nexecution_id = {session.execution_id}")
-        print(f"flow_id      = {flow.flow_id}")
+            print(f"\nexecution_id = {session.execution_id}")
+            print(f"flow_id      = {flow.flow_id}")
 
-        # ------------------------------------------------------------------
-        # Milestone O6, Slice O6b: now that this Session has discovered and
-        # persisted real Instrument bindings, describe_instruments_manifest
-        # can report them -- name/kind/unit, per Node.
-        # ------------------------------------------------------------------
-        from reed.observability.describe import describe_instruments_manifest
+            # ------------------------------------------------------------------
+            # Milestone O6, Slice O6b: now that this Session has discovered and
+            # persisted real Instrument bindings, describe_instruments_manifest
+            # can report them -- name/kind/unit, per Node.
+            # ------------------------------------------------------------------
+            from reed.observability.describe import describe_instruments_manifest
 
-        manifest_path = storage_root / "flows" / flow.flow_id / "instruments.json"
-        print("\n=== reed describe --manifest (Instruments actually discovered) ===")
-        console.print(describe_instruments_manifest(manifest_path))
+            manifest_path = storage_root / "flows" / flow.flow_id / "instruments.json"
+            print("\n=== reed describe --manifest (Instruments actually discovered) ===")
+            console.print(describe_instruments_manifest(manifest_path))
 
-        # ------------------------------------------------------------------
-        # Milestone O5, Slice O5b: render the Level 1 Execution Trace --
-        # what ran, in what order -- as a Rich table.
-        # ------------------------------------------------------------------
-        print("\n=== reed trace (Level 1, live ring buffer) ===")
-        print_trace(session.trace)
+            # ------------------------------------------------------------------
+            # Milestone O5, Slice O5b: render the Level 1 Execution Trace --
+            # what ran, in what order -- as a Rich table.
+            # ------------------------------------------------------------------
+            print("\n=== reed trace (Level 1, live ring buffer) ===")
+            print_trace(session.trace)
 
-        run_dir = storage_root / "runs" / session.execution_id
+            run_dir = storage_root / "runs" / session.execution_id
 
-        # ------------------------------------------------------------------
-        # Milestone O5, Slice O5c: post-hoc replay reading recordings.csv/
-        # provenance.csv back from disk, interleaved by execution_seq.
-        # ------------------------------------------------------------------
-        print("\n=== reed replay (post-hoc, from recordings.csv + provenance.csv) ===")
-        print_replay(run_dir)
+            # ------------------------------------------------------------------
+            # Milestone O5, Slice O5c: post-hoc replay reading recordings.csv/
+            # provenance.csv back from disk, interleaved by execution_seq.
+            # ------------------------------------------------------------------
+            print("\n=== reed replay (post-hoc, from recordings.csv + provenance.csv) ===")
+            print_replay(run_dir)
 
-        # ------------------------------------------------------------------
-        # Milestone O6, Slice O6d: reconstruct and render the provenance
-        # graph -- who produced each artifact, who consumed it.
-        # ------------------------------------------------------------------
-        print("\n=== reed graph (Rich tree) ===")
-        console.print(render_provenance_tree(run_dir))
+            # ------------------------------------------------------------------
+            # Milestone O6, Slice O6d: reconstruct and render the provenance
+            # graph -- who produced each artifact, who consumed it.
+            # ------------------------------------------------------------------
+            print("\n=== reed graph (Rich tree) ===")
+            console.print(render_provenance_tree(run_dir))
 
-        print("\n=== reed graph (Graphviz DOT) ===")
-        print(render_provenance_dot(run_dir))
+            print("\n=== reed graph (Graphviz DOT) ===")
+            print(render_provenance_dot(run_dir))
 
-        # ------------------------------------------------------------------
-        # Milestone O6, Slice O6c: query recordings.csv across every past
-        # Execution of this Flow -- a second Session below aggregates with the
-        # first via the same flow_id.
-        # ------------------------------------------------------------------
-        second_session = flow.session(storage_root=str(storage_root))
-        second_session_waiter = Waiter(second_session)
-        second_session.feed(SensorReading(celsius=42.0))
-        second_session_waiter.push()
+            # ------------------------------------------------------------------
+            # Milestone O6, Slice O6c: query recordings.csv across every past
+            # Execution of this Flow -- a second Session below aggregates with the
+            # first via the same flow_id.
+            # ------------------------------------------------------------------
+            with flow.session(storage_root=str(storage_root)) as second_session:
+                second_session_waiter = Waiter(second_session)
+                second_session.feed(SensorReading(celsius=42.0))
+                second_session_waiter.push()
 
-        rows = query_recordings(storage_root, flow.flow_id)
-        print(
-            f"\n=== reed query (cross-Execution) ===\n"
-            f"{len(rows)} recordings across "
-            f"{len({row['execution_id'] for row in rows})} Executions of flow_id={flow.flow_id}"
-        )
+                rows = query_recordings(storage_root, flow.flow_id)
+                print(
+                    f"\n=== reed query (cross-Execution) ===\n"
+                    f"{len(rows)} recordings across "
+                    f"{len({row['execution_id'] for row in rows})} Executions of flow_id={flow.flow_id}"
+                )
 
     # ------------------------------------------------------------------
     # Milestone O7, Slices O7d/O7e: terminal presentation control.
@@ -255,13 +255,13 @@ def main() -> None:
         preset_flow.add(detect_anomaly)
         preset_flow.add(log_anomaly)
 
-        preset_session = preset_flow.session(observability=preset)
+        with preset_flow.session(observability=preset) as preset_session:
 
-        preset_session_waiter = Waiter(preset_session)
-        preset_session.feed(SensorReading(celsius=91.3))
-        preset_session_waiter.push()
-        snapshot = preset_session.snapshot()
-        domain_results[preset] = snapshot[TrackedReading].celsius
+            preset_session_waiter = Waiter(preset_session)
+            preset_session.feed(SensorReading(celsius=91.3))
+            preset_session_waiter.push()
+            snapshot = preset_session.snapshot()
+            domain_results[preset] = snapshot[TrackedReading].celsius
 
     assert len(set(domain_results.values())) == 1, (
         "presentation choice must never change the computed domain result"
@@ -282,21 +282,21 @@ def main() -> None:
         silent_root = Path(tmp) / ".reed"
         silent_flow = Flow()
         silent_flow.add(track_temperature)
-        silent_session = silent_flow.session(storage_root=str(silent_root), observability="silent")
-        silent_session_waiter = Waiter(silent_session)
-        silent_session.feed(SensorReading(celsius=50.0))
-        silent_session_waiter.push()
+        with silent_flow.session(storage_root=str(silent_root), observability="silent") as silent_session:
+            silent_session_waiter = Waiter(silent_session)
+            silent_session.feed(SensorReading(celsius=50.0))
+            silent_session_waiter.push()
 
-        from reed.observability.replay import load_recordings
+            from reed.observability.replay import load_recordings
 
-        run_dir = silent_root / "runs" / silent_session.execution_id
-        recordings = load_recordings(run_dir)
-        print(
-            f"\nobservability='silent' + storage_root=... -- terminal was "
-            f"silent, but {len(recordings)} Recording(s) were still durably "
-            "persisted (silence is a terminal presentation choice, never a "
-            "collection choice)."
-        )
+            run_dir = silent_root / "runs" / silent_session.execution_id
+            recordings = load_recordings(run_dir)
+            print(
+                f"\nobservability='silent' + storage_root=... -- terminal was "
+                f"silent, but {len(recordings)} Recording(s) were still durably "
+                "persisted (silence is a terminal presentation choice, never a "
+                "collection choice)."
+            )
 
 
     # ------------------------------------------------------------------
@@ -324,30 +324,30 @@ def main() -> None:
         o8_flow = Flow()
         o8_flow.add(track_temperature)
         o8_flow.add(detect_anomaly)
-        o8_session = o8_flow.session(observability=preset)
-        o8_session_waiter = Waiter(o8_session)
-        o8_session.feed(SensorReading(celsius=91.3))
-        o8_session_waiter.push()
+        with o8_flow.session(observability=preset) as o8_session:
+            o8_session_waiter = Waiter(o8_session)
+            o8_session.feed(SensorReading(celsius=91.3))
+            o8_session_waiter.push()
 
     print("\n--- structured representation of the same events " + "-" * 10)
     captured_events: list[dict] = []
     o8_flow = Flow()
     o8_flow.add(track_temperature)
     o8_flow.add(detect_anomaly)
-    o8_session = o8_flow.session(observability="silent")
-    o8_session_waiter = Waiter(o8_session)
-    o8_session._presenter = CompositePresenter(
-        [
-            TerminalPresenter(resolve_presentation_policy("silent")),
-            StructuredLogPresenter(sink=captured_events.append),
-        ]
-    )
-    o8_session.feed(SensorReading(celsius=91.3))
-    o8_session_waiter.push()
-    import json as _json
+    with o8_flow.session(observability="silent") as o8_session:
+        o8_session_waiter = Waiter(o8_session)
+        o8_session._presenter = CompositePresenter(
+            [
+                TerminalPresenter(resolve_presentation_policy("silent")),
+                StructuredLogPresenter(sink=captured_events.append),
+            ]
+        )
+        o8_session.feed(SensorReading(celsius=91.3))
+        o8_session_waiter.push()
+        import json as _json
 
-    for event in captured_events:
-        print(_json.dumps(event))
+        for event in captured_events:
+            print(_json.dumps(event))
 
 if __name__ == "__main__":
     main()

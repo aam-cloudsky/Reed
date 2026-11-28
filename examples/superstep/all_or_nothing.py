@@ -42,28 +42,27 @@ flow.add(calibrate)
 
 
 if __name__ == "__main__":
-    session = flow.session(observability="silent")
-    session_waiter = Waiter(session)
-    session.feed_instances(
-        {
-            InstanceKey(key="north"): Reading(1.0),
-            InstanceKey(key="south"): Reading(-2.0),
-            InstanceKey(key="east"): Reading(3.0),
-        }
-    )
+    with flow.session(observability="silent") as session:
+        session_waiter = Waiter(session)
+        session.feed_instances(
+            {
+                InstanceKey(key="north"): Reading(1.0),
+                InstanceKey(key="south"): Reading(-2.0),
+                InstanceKey(key="east"): Reading(3.0),
+            }
+        )
 
-    # Reed 3: the error stays on the thread of Reed; it is reported by
-    # events and kept in the record of the node.
-    for error in session_waiter.push():
-        print("the propagation failed:", error)
-    print("state of calibrate:", session.state(calibrate).state.value)
-    committed = session.repository.get_all_artifact_records(Calibrated)
-    print("committed after the failure:", len(committed))
-    assert len(committed) == 0
+        # Reed 3: the error stays on the thread of Reed; it is reported by
+        # events and kept in the record of the node.
+        for error in session_waiter.push():
+            print("the propagation failed:", error)
+        print("state of calibrate:", session.state(calibrate).state.value)
+        committed = session.repository.get_all_artifact_records(Calibrated)
+        print("committed after the failure:", len(committed))
+        assert len(committed) == 0
 
-    faulty = False
-    session_waiter.push()
-    committed = session.repository.get_all_artifact_records(Calibrated)
-    print("committed after the retry:", len(committed))
-    assert len(committed) == 3
-    session.close()
+        faulty = False
+        session_waiter.push()
+        committed = session.repository.get_all_artifact_records(Calibrated)
+        print("committed after the retry:", len(committed))
+        assert len(committed) == 3

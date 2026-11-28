@@ -197,3 +197,30 @@ they can be reviewed and changed.
 - **Siblings of a failing worker.** When a superstep fails, the node that
   raised becomes FAILED and the other nodes that ran in that superstep become
   CANCELLED: their results were rolled back with it.
+
+### Corrections after the end-to-end tests (2026-11-28)
+
+End-to-end tests (tests/e2e) found four defects; they were corrected with the
+rules recommended to and approved by the maintainer:
+
+- **I-6 and I-8: the snapshot seen by a callback.** The notifications of a
+  propagation are held until its snapshot is published, then delivered in
+  order; a callback finds in `snapshot()` at least the state that notified
+  it (it may be newer, if another propagation has ended since).
+- **`require_current`, per instance and after a failure.** A consumer that
+  requires current inputs does not fire while, up the chain of one of its
+  inputs and for the instance it reads (every instance for a Collective
+  input), a call is in progress ("input pending") or the last call failed
+  or was cancelled ("input not current"). A producer that simply did not
+  fire, because of its own trigger policy, does not block it, so no
+  consumer is stuck behind an ALL_INPUTS_CHANGED node; a Sampled self-input
+  is a unit delay and is not followed. A blocked consumer is reported
+  WAITING with the reason, keeps its freshness, and fires once the chain
+  settles.
+- **I-12: the life cycle of a session.** A session is a context manager. Its
+  threads hold no reference to it; a session collected without `close()`
+  emits `ResourceWarning` and ends its threads, cancelling its tasks. The
+  test suite treats `ResourceWarning` as an error.
+- **The bound of the queue** counts only pushes waiting in it; the results of
+  tasks cannot be refused and do not count. Refusals and merges are traced
+  with a detail.

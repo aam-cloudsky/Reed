@@ -83,38 +83,37 @@ flow.set_input_policy(Command, InputPolicy.REJECT_WHILE_RUNNING)
 
 
 if __name__ == "__main__":
-    session = flow.session(observability="silent")
-    waiter = Waiter(session)
-    session.on_change(Summary, lambda s: print("summary:", s.text))
-    readmitted = threading.Event()
-    session.on_state_change(
-        lambda c: c.kind == "admission" and c.domain_type is Command and c.admitted and readmitted.set()
-    )
+    with flow.session(observability="silent") as session:
+        waiter = Waiter(session)
+        session.on_change(Summary, lambda s: print("summary:", s.text))
+        readmitted = threading.Event()
+        session.on_state_change(
+            lambda c: c.kind == "admission" and c.domain_type is Command and c.admitted and readmitted.set()
+        )
 
-    started = threading.Event()
-    session.on_state_change(
-        lambda c: c.kind == "node" and c.node is plan_route and c.state is NodeState.RUNNING and started.set()
-    )
+        started = threading.Event()
+        session.on_state_change(
+            lambda c: c.kind == "node" and c.node is plan_route and c.state is NodeState.RUNNING and started.set()
+        )
 
-    session.feed(Destination("north"))
-    session.push()  # returns at once
-    assert started.wait(5)  # reported by an event when the task starts
-    print("plan_route is", session.state(plan_route).state.value)
-    print("summary is", session.state(summary).state.value)
-    print("Route pending:", session.artifact_state(Route).pending)
-    waiter.push()  # nothing new staged: waits for the quiescence after both
+        session.feed(Destination("north"))
+        session.push()  # returns at once
+        assert started.wait(5)  # reported by an event when the task starts
+        print("plan_route is", session.state(plan_route).state.value)
+        print("summary is", session.state(summary).state.value)
+        print("Route pending:", session.artifact_state(Route).pending)
+        waiter.push()  # nothing new staged: waits for the quiescence after both
 
-    session.feed(Command("start"))
-    print("first command admitted:", session.push())
-    session.feed(Command("start"))
-    admission = session.can_push(Command)
-    print("second command:", "admitted" if admission.admitted else f"refused ({admission.reason})")
-    print("push returns:", session.push())  # False: the first one is still running
-    assert readmitted.wait(5)  # the admission of Command changes when it ends
-    waiter.push()  # the staged command, still staged, is pushed now
-    print("reply:", session.snapshot().get(Reply))
-    print("send is", session.state(send).state.value)
+        session.feed(Command("start"))
+        print("first command admitted:", session.push())
+        session.feed(Command("start"))
+        admission = session.can_push(Command)
+        print("second command:", "admitted" if admission.admitted else f"refused ({admission.reason})")
+        print("push returns:", session.push())  # False: the first one is still running
+        assert readmitted.wait(5)  # the admission of Command changes when it ends
+        waiter.push()  # the staged command, still staged, is pushed now
+        print("reply:", session.snapshot().get(Reply))
+        print("send is", session.state(send).state.value)
 
-    assert session.snapshot().get(Summary) == Summary("base -> north for 50")
-    assert session.state(send).state is NodeState.RETURNED
-    session.close()
+        assert session.snapshot().get(Summary) == Summary("base -> north for 50")
+        assert session.state(send).state is NodeState.RETURNED

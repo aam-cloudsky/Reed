@@ -50,7 +50,6 @@ def compute(text: Text) -> TextSize:
 flow = Flow()
 flow.add(compute)
 
-session = flow.session(observability="silent")  # starts the thread of Reed
 shown = threading.Event()
 
 
@@ -59,11 +58,12 @@ def show(size: TextSize) -> None:
     shown.set()
 
 
-session.on_change(TextSize, show)  # subscribe first
-session.feed(Text("Hello Reed"))   # staged
-session.push()                     # True at once; Reed propagates on its own thread
-shown.wait(5)
-session.close()
+with flow.session(observability="silent") as session:  # starts the thread of Reed
+    session.on_change(TextSize, show)  # subscribe first
+    session.feed(Text("Hello Reed"))   # staged
+    session.push()                     # True at once; Reed propagates on its own thread
+    shown.wait(5)
+# the session is closed at the end of the block
 ```
 
 Output:
@@ -87,7 +87,11 @@ settles. What happens is reported by events: `on_change(Type, fn)` calls
 states of the nodes, errors included, and the moment the session becomes
 quiescent. `snapshot()` returns the state of the last completed
 propagation, from any thread, and `state(node)` the record of one node.
-`close()` stops the session. `observability="silent"` turns off the default
+`close()` stops the session; opening it with `with flow.session() as
+session:` closes it at the end of the block, and a session collected
+without being closed emits a `ResourceWarning` and ends its threads.
+A callback finds in `snapshot()` at least the state of the propagation that
+notified it. `observability="silent"` turns off the default
 per-node terminal output.
 
 A node written with `def` runs on Reed's thread and must be fast: Reed
@@ -112,8 +116,10 @@ calls; `REJECT_WHILE_RUNNING` refuses a push while its chain is busy.
 its state (`idle`, `running`, `waiting`, `returned`, `failed`, `cancelled`)
 through `state(node)`; an artifact reports whether it is committed, current
 and pending through `artifact_state(Type)`; a consumer declared with
-`require_current=True` waits for current inputs instead of firing with the
-last committed ones. See `docs/refactor/architectural_invariants.md` (I-1 to
+`require_current=True` waits, instead of firing with the last committed
+values, while a call above one of its inputs (for the same instance) is in
+progress or its last call failed; it is reported as `waiting` with the
+reason, and fires once the chain settles. See `docs/refactor/architectural_invariants.md` (I-1 to
 I-20) for the contract of Reed 3.
 
 ---
@@ -133,6 +139,9 @@ The `examples/` directory contains runnable scripts:
 - `observability_example.py`: tracing, instruments and provenance.
 - `async_service.py`: an `async def` node calling a service, the policies
   of inputs, `can_push`, the states of nodes and artifacts.
+- `consistent_views.py`: a board that never mixes a new value with an old
+  one while a remote planner fails and recovers (`require_current`), per
+  instance, with the session opened as a context.
 
 The examples are scripts that read the state step by step; they wait for
 the quiescence after each push with a small helper of their own,

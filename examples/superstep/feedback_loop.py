@@ -50,14 +50,13 @@ flow.add(plant)
 
 
 if __name__ == "__main__":
-    session = flow.session(observability="silent")
-    session_waiter = Waiter(session)
-    session.feed(Measurement(0.0))
+    with flow.session(observability="silent") as session:
+        session_waiter = Waiter(session)
+        session.feed(Measurement(0.0))
 
-    for k in range(1, 6):
-        session.feed(Tick(k))
-        session_waiter.push()
-        print(f"k={k}  y={session.snapshot()[Measurement]}")
+        for k in range(1, 6):
+            session.feed(Tick(k))
+            session_waiter.push()
+            print(f"k={k}  y={session.snapshot()[Measurement]}")
 
-    assert session.snapshot()[Measurement] == Measurement(9.6875)
-    session.close()
+        assert session.snapshot()[Measurement] == Measurement(9.6875)

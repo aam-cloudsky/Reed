@@ -57,11 +57,10 @@ flow.add(quote)
 
 
 if __name__ == "__main__":
-    session = flow.session(observability="silent")
-    session_waiter = Waiter(session)
-    for price in (100.0, 200.0):
-        session.feed(Price(price))
-        session_waiter.push()
+    with flow.session(observability="silent") as session:
+        session_waiter = Waiter(session)
+        for price in (100.0, 200.0):
+            session.feed(Price(price))
+            session_waiter.push()
 
-    assert session.snapshot()[Quote] == Quote(200.0 * 1.1, 200.0 * 0.9)
-    session.close()
+        assert session.snapshot()[Quote] == Quote(200.0 * 1.1, 200.0 * 0.9)

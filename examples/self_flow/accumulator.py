@@ -37,14 +37,13 @@ flow.add(accumulate)
 
 
 if __name__ == "__main__":
-    session = flow.session(observability="silent")
-    session_waiter = Waiter(session)
-    session.feed(Total(0.0))  # initial state
+    with flow.session(observability="silent") as session:
+        session_waiter = Waiter(session)
+        session.feed(Total(0.0))  # initial state
 
-    for amount in (10.0, 5.0, 2.5):
-        session.feed(Deposit(amount))
-        session_waiter.push()
-        print("total:", session.snapshot()[Total].value)
+        for amount in (10.0, 5.0, 2.5):
+            session.feed(Deposit(amount))
+            session_waiter.push()
+            print("total:", session.snapshot()[Total].value)
 
-    assert session.snapshot()[Total] == Total(17.5)
-    session.close()
+        assert session.snapshot()[Total] == Total(17.5)

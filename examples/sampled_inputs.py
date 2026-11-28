@@ -78,39 +78,38 @@ flow.add(
 
 if __name__ == "__main__":
 
-    session = flow.session()
+    with flow.session() as session:
 
-    session_waiter = Waiter(session)
-    session.feed(CalibrationOffset(0.5))
-    session_waiter.push()
+        session_waiter = Waiter(session)
+        session.feed(CalibrationOffset(0.5))
+        session_waiter.push()
 
-    print()
-    print("=" * 72)
-    print("Explicit feed → push → snapshot lifecycle")
-    print("=" * 72)
+        print()
+        print("=" * 72)
+        print("Explicit feed → push → snapshot lifecycle")
+        print("=" * 72)
 
-    raw = 10
-    session.feed(RawReading(raw))
-    session_waiter.push()
-    snap1 = session.snapshot()
+        raw = 10
+        session.feed(RawReading(raw))
+        session_waiter.push()
+        snap1 = session.snapshot()
 
-    reading_calibrated = snap1.get(CalibratedReading)
-    if reading_calibrated:
-        print("Raw Reading:", raw, "Reading Calibrated:", reading_calibrated)
+        reading_calibrated = snap1.get(CalibratedReading)
+        if reading_calibrated:
+            print("Raw Reading:", raw, "Reading Calibrated:", reading_calibrated)
 
-    print()
-    print("=" * 72)
-    print("A second reading: the first snapshot is not affected")
-    print("=" * 72)
+        print()
+        print("=" * 72)
+        print("A second reading: the first snapshot is not affected")
+        print("=" * 72)
 
-    raw = 20
-    session.feed(RawReading(raw))
-    session_waiter.push()
-    snap2 = session.snapshot()
-    reading_calibrated = snap2.get(CalibratedReading)
-    if reading_calibrated:
-        print("Raw Reading:", raw, "Reading Calibrated:", reading_calibrated)
+        raw = 20
+        session.feed(RawReading(raw))
+        session_waiter.push()
+        snap2 = session.snapshot()
+        reading_calibrated = snap2.get(CalibratedReading)
+        if reading_calibrated:
+            print("Raw Reading:", raw, "Reading Calibrated:", reading_calibrated)
 
-    assert snap1[CalibratedReading] == 5.0
-    assert snap2[CalibratedReading] == 10.0
-    session.close()
+        assert snap1[CalibratedReading] == 5.0
+        assert snap2[CalibratedReading] == 10.0

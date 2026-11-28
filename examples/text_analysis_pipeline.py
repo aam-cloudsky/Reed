@@ -128,19 +128,18 @@ flow.add(save_report)
 
 
 if __name__ == "__main__":
-    session = flow.session()
-    session_waiter = Waiter(session)
+    with flow.session() as session:
+        session_waiter = Waiter(session)
 
-    session.feed(
-        RawText(text="Python type annotations make reactive graphs elegant.")
-    )
-    session_waiter.push()
+        session.feed(
+            RawText(text="Python type annotations make reactive graphs elegant.")
+        )
+        session_waiter.push()
 
-    session.feed(
-        RawText(text="Reed should propagate artifacts automatically.")
-    )
-    session_waiter.push()
+        session.feed(
+            RawText(text="Reed should propagate artifacts automatically.")
+        )
+        session_waiter.push()
 
-    if session.callback_failures:
-        print("Callback failures:", session.callback_failures)
-    session.close()
+        if session.callback_failures:
+            print("Callback failures:", session.callback_failures)

@@ -48,17 +48,16 @@ flow.add(average)
 
 
 if __name__ == "__main__":
-    session = flow.session(observability="silent")
-    session_waiter = Waiter(session)
-    session.feed_instances(
-        {
-            InstanceKey(key="north"): Reading(1.0),
-            InstanceKey(key="south"): Reading(2.0),
-            InstanceKey(key="east"): Reading(3.0),
-        }
-    )
-    session_waiter.push()
+    with flow.session(observability="silent") as session:
+        session_waiter = Waiter(session)
+        session.feed_instances(
+            {
+                InstanceKey(key="north"): Reading(1.0),
+                InstanceKey(key="south"): Reading(2.0),
+                InstanceKey(key="east"): Reading(3.0),
+            }
+        )
+        session_waiter.push()
 
-    print("average:", session.snapshot()[Average])
-    assert session.snapshot()[Average] == Average(4.0)
-    session.close()
+        print("average:", session.snapshot()[Average])
+        assert session.snapshot()[Average] == Average(4.0)

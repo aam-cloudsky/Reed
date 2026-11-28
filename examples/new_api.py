@@ -209,39 +209,38 @@ if __name__ == "__main__":
     print("Creating Session")
     print("=" * 72)
 
-    session = flow.session()
+    with flow.session() as session:
 
-    session_waiter = Waiter(session)
+        session_waiter = Waiter(session)
 
-    print()
+        print()
 
-    print("=" * 72)
-    print("First feed()+push()")
-    print("=" * 72)
+        print("=" * 72)
+        print("First feed()+push()")
+        print("=" * 72)
 
-    session.feed(
-        RawText(
-            text="Python type annotations make reactive graphs elegant."
+        session.feed(
+            RawText(
+                text="Python type annotations make reactive graphs elegant."
+            )
         )
-    )
-    session_waiter.push()
+        session_waiter.push()
 
-    print()
+        print()
 
-    print("=" * 72)
-    print("Second feed()+push()")
-    print("=" * 72)
+        print("=" * 72)
+        print("Second feed()+push()")
+        print("=" * 72)
 
-    session.feed(
-        RawText(
-            text="Reed should propagate artifacts automatically."
+        session.feed(
+            RawText(
+                text="Reed should propagate artifacts automatically."
+            )
         )
-    )
-    session_waiter.push()
+        session_waiter.push()
 
-    # Reed 3: the callbacks, async ones included, are run by the dispatcher
-    # of the session before the quiescence that the waiter waits for.
+        # Reed 3: the callbacks, async ones included, are run by the dispatcher
+        # of the session before the quiescence that the waiter waits for.
 
-    if session.callback_failures:
-        print("Callback failures:", session.callback_failures)
-    session.close()
+        if session.callback_failures:
+            print("Callback failures:", session.callback_failures)

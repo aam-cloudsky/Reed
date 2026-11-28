@@ -56,14 +56,19 @@ Contract (docs/refactor/architectural_invariants.md, I-1 to I-20)
   producer and to the subscribers of `on_change`, and every change of state
   to the subscribers of `on_state_change`, by one dispatcher, in order,
   outside the path of propagation; a failing callback is recorded in
-  `callback_failures` (I-7, I-8).
+  `callback_failures` (I-7, I-8). The notifications of a propagation are
+  handed to the dispatcher after its snapshot is published, so a callback
+  finds in `snapshot()` at least the state that notified it.
 - **Quiescence.** When the queue is empty and no node is running, Reed
   announces quiescence with the number of the last submission processed
   (I-11). Quiescence says nothing about success.
 - **Duration.** A def node must be fast; a firing above `slow_firing_limit`
   is reported, never interrupted (I-10).
 - **Closing.** `close()` refuses new pushes, drops the events still queued,
-  ends the loop and its threads (I-12).
+  cancels the tasks, ends the loop and its threads (I-12). A session is a
+  context manager: `with flow.session() as session:` closes it at the end of
+  the block. The threads hold no reference to the session; one collected
+  without `close()` emits a `ResourceWarning` and ends its threads.
 """
 
 from __future__ import annotations

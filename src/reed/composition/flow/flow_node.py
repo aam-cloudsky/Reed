@@ -87,9 +87,9 @@ class FlowNode:
     timeout: float | None = None
     # Reed 3, stage 4: the policy of a consumer. False (the default): the
     # node fires with the last committed values of its inputs, even if no
-    # longer current. True: it does not fire while a task upstream of it has
-    # started and its end is not processed, so it fires with current,
-    # consistent inputs.
+    # longer current. True: it does not fire while, up the chain of one of
+    # its inputs, a call is in progress or the last call did not commit (the
+    # rule of the correction F2), so it fires with current, consistent inputs.
     require_current: bool = False
     # Milestone O2 originally added a declared-Instruments field here
     # (`instruments: tuple[Instrument, ...] = ()`, populated by

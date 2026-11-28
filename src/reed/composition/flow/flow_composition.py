@@ -239,12 +239,16 @@ class Flow:
 
         `timeout` (Reed 3) is the time limit, in seconds, of a task of an
         `async def` node; it is refused for a def node, which cannot be
-        interrupted (I-10). `require_current` (Reed 3) is the policy of the
+        interrupted (I-10). `require_current` (Reed 3; the rule of the
+        correction F2) is the policy of the
         node as a consumer: by default it fires with the last committed
         values of its inputs, even if no longer current; with True it waits
-        while a task upstream of it is unfinished, and fires with current,
-        consistent inputs. Availability is not affected: the previous values
-        stay readable in snapshots either way.
+        while, anywhere up the chain of one of its inputs (for the instance
+        it reads), a call is in progress or the last call failed or was
+        cancelled, and fires with current, consistent inputs once the chain
+        settles. A producer that simply did not fire does not block it.
+        Availability is not affected: the previous values stay readable in
+        snapshots either way.
 
         `trigger_policy` and `on_output` are keyword-only: this is what
         makes `flow.add(my_node, callback, policy)` a `TypeError` rather

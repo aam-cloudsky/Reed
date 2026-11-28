@@ -526,12 +526,13 @@ def test_an_abandoned_session_in_a_cycle_with_its_callbacks_is_collected():
     flow.add(node, trigger_policy=ANY)
     session = flow.session(observability="silent")
     untrack(session)
-    session.on_change(Plan, lambda p: session.snapshot())
+    box = {"session": session}  # the callback refers to its own session: a cycle
+    session.on_change(Plan, lambda p: box["session"].snapshot())
     session.feed(Sites(1))
     push_and_settle(session)
     threads = [session._reed_thread.thread, session._dispatcher.thread]
     with pytest.warns(ResourceWarning, match="unclosed"):
-        del session
+        session = box = None  # drop the last references
         gc.collect()
     wait_until(lambda: not any(t.is_alive() for t in threads))
 
