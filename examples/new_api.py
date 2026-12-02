@@ -28,6 +28,7 @@ allowed in this example.
 from dataclasses import dataclass
 
 from reed import Flow, NodeContext, TriggerPolicy
+from reed_wait import Waiter
 
 
 # ============================================================================
@@ -208,37 +209,38 @@ if __name__ == "__main__":
     print("Creating Session")
     print("=" * 72)
 
-    session = flow.session()
+    with flow.session() as session:
 
-    print()
+        session_waiter = Waiter(session)
 
-    print("=" * 72)
-    print("First feed()+push()")
-    print("=" * 72)
+        print()
 
-    session.feed(
-        RawText(
-            text="Python type annotations make reactive graphs elegant."
+        print("=" * 72)
+        print("First feed()+push()")
+        print("=" * 72)
+
+        session.feed(
+            RawText(
+                text="Python type annotations make reactive graphs elegant."
+            )
         )
-    )
-    session.push()
+        session_waiter.push()
 
-    print()
+        print()
 
-    print("=" * 72)
-    print("Second feed()+push()")
-    print("=" * 72)
+        print("=" * 72)
+        print("Second feed()+push()")
+        print("=" * 72)
 
-    session.feed(
-        RawText(
-            text="Reed should propagate artifacts automatically."
+        session.feed(
+            RawText(
+                text="Reed should propagate artifacts automatically."
+            )
         )
-    )
-    session.push()
+        session_waiter.push()
 
-    # Required only to ensure asynchronous observational callbacks have
-    # completed before this standalone example exits.
-    session.wait_for_callbacks()
+        # Reed 3: the callbacks, async ones included, are run by the dispatcher
+        # of the session before the quiescence that the waiter waits for.
 
-    if session.callback_failures:
-        print("Callback failures:", session.callback_failures)
+        if session.callback_failures:
+            print("Callback failures:", session.callback_failures)

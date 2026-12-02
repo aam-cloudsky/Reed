@@ -10,10 +10,12 @@ the previous decorator/Parcel/bind/callable-Flow programming model:
     flow = Flow()
     flow.add(...)
 
-    session = flow.session()
+    session = flow.session()       # Reed 3: starts the thread of Reed
+    session.on_change(T, fn)       # subscribe to the commits of T
     session.feed(...)
-    session.push()
-    snapshot = session.snapshot()
+    session.push()                 # True at once; Reed propagates on its thread
+    snapshot = session.snapshot()  # the state of the last completed propagation
+    session.close()
 
 `Session` is also exported for direct construction/typing use (`session =
 flow.session()` already returns one; the export exists for callers who want
@@ -38,9 +40,17 @@ same rule: a node signature references `Collective[T]` directly (a
 generic alias of `Annotated[tuple[T, ...], CollectiveMarker]`, so the
 parameter is typed as the tuple it receives), and callers build
 `InstanceKey`s to feed instances (`session.feed_instances({...})`).
+
+Reed 3 exports `NodeState`, `NodeRecord` and `StateChange`: the values with
+which a session reports the states of its nodes (`session.state(node)`,
+`session.on_state_change(fn)`), and `InputPolicy`, the policy of a type of
+input declared with `flow.set_input_policy(Type, policy)`, with
+`PushAdmission`, what `session.can_push(Type)` returns, and `ArtifactState`,
+what `session.artifact_state(Type)` returns.
 """
 
 from reed.composition.flow.flow_composition import Flow
+from reed.composition.flow.input_policy import InputPolicy
 from reed.composition.flow.trigger_policy import TriggerPolicy
 from reed.composition.node.artifact_descriptor import InputRole
 from reed.composition.node.collective import Collective
@@ -48,6 +58,13 @@ from reed.composition.node.node_context import NodeContext
 from reed.composition.node.sampled import Sampled
 from reed.execution.instance_key import InstanceKey
 from reed.execution.session import Session
+from reed.execution.states import (
+    ArtifactState,
+    NodeRecord,
+    NodeState,
+    PushAdmission,
+    StateChange,
+)
 
 __all__ = [
     "Flow",
@@ -58,4 +75,10 @@ __all__ = [
     "Sampled",
     "Collective",
     "InstanceKey",
+    "NodeState",
+    "NodeRecord",
+    "StateChange",
+    "InputPolicy",
+    "PushAdmission",
+    "ArtifactState",
 ]

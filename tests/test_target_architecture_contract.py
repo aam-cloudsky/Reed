@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 
 import pytest
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -196,9 +197,9 @@ def test_session_instances_isolate_node_memory():
     second_session = flow.session()
 
     first_session.feed(Measurement(1))
-    first_session.push()
+    push_and_settle(first_session)
     second_session.feed(Measurement(8))
-    second_session.push()
+    push_and_settle(second_session)
 
     assert first_session.node_session(track).context.memory.previous_confidence == 0.1
     assert second_session.node_session(track).context.memory.previous_confidence == 0.8
@@ -221,9 +222,9 @@ def test_last_output_exposes_latest_committed_domain_value():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
 
     assert seen_previous[0] is None
     assert isinstance(seen_previous[1], Estimate)
@@ -246,7 +247,7 @@ def test_on_output_runs_after_commit_and_receives_domain_value():
     session = flow.session()
 
     session.feed(Measurement(3))
-    session.push()
+    push_and_settle(session)
 
     committed = session.repository.get(Estimate)
     assert observed == [committed.value]
@@ -271,8 +272,7 @@ def test_async_on_output_is_supported_after_commit():
     session = flow.session()
 
     session.feed(Measurement(5))
-    session.push()
-    session.wait_for_callbacks()
+    push_and_settle(session)
 
     assert observed == [5]
 
@@ -291,7 +291,7 @@ def test_callback_failure_does_not_undo_committed_output():
     session = flow.session()
 
     session.feed(Measurement(7))
-    session.push()
+    push_and_settle(session)
 
     assert session.repository.get(Estimate).value.value == 7
     assert session.callback_failures
@@ -319,7 +319,7 @@ def test_stateful_node_session_firings_are_serialized():
 
     for value in [Measurement(1), Measurement(2)]:
         session.feed(value)
-    session.push()
+    push_and_settle(session)
 
     assert max_active == 1
 

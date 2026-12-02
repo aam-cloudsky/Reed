@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from reed import Flow, Sampled
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from reed_wait import Waiter  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -32,12 +37,13 @@ flow.add(accumulate)
 
 
 if __name__ == "__main__":
-    session = flow.session(observability="silent")
-    session.feed(Total(0.0))  # initial state
+    with flow.session(observability="silent") as session:
+        session_waiter = Waiter(session)
+        session.feed(Total(0.0))  # initial state
 
-    for amount in (10.0, 5.0, 2.5):
-        session.feed(Deposit(amount))
-        session.push()
-        print("total:", session.snapshot()[Total].value)
+        for amount in (10.0, 5.0, 2.5):
+            session.feed(Deposit(amount))
+            session_waiter.push()
+            print("total:", session.snapshot()[Total].value)
 
-    assert session.snapshot()[Total] == Total(17.5)
+        assert session.snapshot()[Total] == Total(17.5)

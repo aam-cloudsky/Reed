@@ -7,6 +7,7 @@ output -- and must be held to the same isolation guarantee).
 """
 
 from __future__ import annotations
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -44,7 +45,9 @@ def test_presenter_hook_failure_does_not_break_publish():
     # terminal.
     session._presenter = BrokenPresenter()
 
-    snapshot = session.invoke(Measurement(3))
+    session.feed(Measurement(3))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[Estimate]
 
     assert isinstance(result, Estimate)
@@ -74,7 +77,9 @@ def test_presenter_hook_failure_does_not_break_recording():
     session = flow.session(observability="silent")
     session._presenter = BrokenPresenter()
 
-    snapshot = session.invoke(Measurement(5))
+    session.feed(Measurement(5))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[Estimate]
 
     assert isinstance(result, Estimate)

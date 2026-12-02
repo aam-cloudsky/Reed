@@ -18,6 +18,7 @@ Covers docs/observability_goals.md's provenance section:
 from __future__ import annotations
 
 import csv
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -52,7 +53,7 @@ def test_no_storage_root_means_no_provenance_events(tmp_path):
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     assert session.provenance_store is None
 
@@ -63,7 +64,7 @@ def test_generated_event_emitted_for_first_firing(tmp_path):
     session = flow.session(storage_root=str(root))
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     rows = _read_provenance_rows(root, session.execution_id)
     generated = [r for r in rows if r["event_type"] == "generated"]
@@ -113,9 +114,9 @@ def test_used_event_emitted_when_prior_record_exists(tmp_path):
     session = flow.session(storage_root=str(root))
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     session.feed(Estimate(5))
-    session.push()
+    push_and_settle(session)
 
     rows = _read_provenance_rows(root, session.execution_id)
     used = [r for r in rows if r["event_type"] == "used"]
@@ -132,7 +133,7 @@ def test_provenance_events_carry_node_execution_identity(tmp_path):
     session = flow.session(storage_root=str(root))
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     rows = _read_provenance_rows(root, session.execution_id)
     assert len(rows) >= 1
@@ -160,7 +161,9 @@ def test_identity_minted_for_context_free_nodes():
     """
     flow, produce = _make_flow()
     session = flow.session()
-    snapshot = session.invoke(Measurement(3))
+    session.feed(Measurement(3))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[Estimate]
     assert isinstance(result, Estimate)
     assert result.value == 6

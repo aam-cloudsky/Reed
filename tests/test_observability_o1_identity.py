@@ -34,6 +34,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -174,7 +175,7 @@ def test_firing_attaches_identity_bundle_to_injected_context():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     ctx = session.node_session(track).context
     # `.context` itself still defaults to identity=None (unchanged
@@ -202,9 +203,9 @@ def test_firing_attaches_identity_bundle_observed_from_inside_node():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
 
     assert len(observed) == 2
     first, second = observed

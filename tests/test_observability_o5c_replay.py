@@ -6,6 +6,7 @@ by reading recordings.csv/provenance.csv back (design record §24).
 from __future__ import annotations
 
 import pytest
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -45,7 +46,7 @@ def test_render_replay_table_interleaves_recordings_and_provenance(tmp_path):
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     table = render_replay_table(run_dir)
@@ -66,7 +67,7 @@ def test_load_recordings_and_provenance_read_back_rows(tmp_path):
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     recordings = load_recordings(run_dir)
@@ -97,7 +98,7 @@ def test_print_replay_renders_detail_text(tmp_path):
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     console = Console(record=True, width=200)

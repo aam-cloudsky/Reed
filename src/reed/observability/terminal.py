@@ -24,7 +24,7 @@ from __future__ import annotations
 from rich.console import Console
 from rich.table import Table
 
-from reed.observability.trace import ExecutionTrace, TraceEvent
+from reed.observability.trace import NODE_EVENT_TYPES, ExecutionTrace, TraceEvent
 
 
 def _pair_events(events: tuple[TraceEvent, ...]) -> dict[str, dict[str, TraceEvent]]:
@@ -35,6 +35,8 @@ def _pair_events(events: tuple[TraceEvent, ...]) -> dict[str, dict[str, TraceEve
     """
     paired: dict[str, dict[str, TraceEvent]] = {}
     for event in events:
+        if event.event_type not in NODE_EVENT_TYPES:  # kinds of the session (Reed 3)
+            continue
         paired.setdefault(event.node_execution_id, {})[event.event_type] = event
     return paired
 

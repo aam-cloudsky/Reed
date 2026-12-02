@@ -4,6 +4,7 @@ artifact-dependency graph from provenance.csv (design record §28).
 """
 
 from __future__ import annotations
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -44,7 +45,7 @@ def test_build_provenance_graph_groups_by_artifact_version(tmp_path):
     session = flow.session(storage_root=str(root))
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     graph = build_provenance_graph(run_dir)
@@ -64,9 +65,9 @@ def test_used_edge_appears_once_producer_and_consumer_both_fire(tmp_path):
     session = flow.session(storage_root=str(root))
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     session.feed(Estimate(5))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     graph = build_provenance_graph(run_dir)
@@ -83,7 +84,7 @@ def test_render_provenance_tree_contains_artifact_and_producer(tmp_path):
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     tree = render_provenance_tree(run_dir)
@@ -105,7 +106,7 @@ def test_render_provenance_dot_produces_valid_digraph_text(tmp_path):
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     dot = render_provenance_dot(run_dir)

@@ -27,6 +27,7 @@ from typing import Annotated
 
 from reed import Flow, NodeContext, TriggerPolicy
 from reed.composition.node.sampled import Sampled
+from support.settle import push_and_settle
 
 
 class RawReading:
@@ -67,7 +68,7 @@ def test_push_fires_nodes_made_eligible_by_a_prior_feed():
     session.feed(RawReading(1.0))
     assert fired == []  # feed() alone never fires anything (invariant #31)
 
-    session.push()
+    push_and_settle(session)
 
     assert fired == [1.0]
     assert session.repository.get_artifact_record(CalibratedReading).value.value == 1.0
@@ -90,14 +91,17 @@ def test_push_cascades_downstream_to_quiescence():
     session = flow.session()
 
     session.feed(RawReading(5.0))
-    session.push()
+    push_and_settle(session)
 
     assert fired == ["calibrate", "display"]
     assert session.repository.get_artifact_record(CalibratedReading).value.value == 10.0
     assert session.repository.get_artifact_record(DisplayedReading).value.value == 11.0
 
 
-def test_push_returns_none():
+def test_push_returns_true_when_the_submission_is_admitted():
+    """Reed 3 (I-4): push returns True once Reed took the submission, at
+    once; the propagation is reported by events. It returned None in Reed 2."""
+
     def calibrate(reading: RawReading) -> CalibratedReading:
         return CalibratedReading(reading.value)
 
@@ -106,13 +110,19 @@ def test_push_returns_none():
     session = flow.session()
 
     session.feed(RawReading(1.0))
-    result = session.push()
+    assert session.push() is True
 
-    assert result is None
-
-    # Also None when there is nothing to do at all -- no feed(), no
+    # Also True when there is nothing to do at all -- no feed(), no
     # nodes, quiescent from the start.
-    assert Flow().session().push() is None
+    empty = Flow().session()
+    assert empty.push() is True
+    empty.close()
+
+
+def test_push_returns_false_once_the_session_is_closed():
+    session = Flow().session()
+    session.close()
+    assert session.push() is False
 
 
 def test_second_push_with_no_intervening_feed_fires_nothing():
@@ -127,10 +137,10 @@ def test_second_push_with_no_intervening_feed_fires_nothing():
     session = flow.session()
 
     session.feed(RawReading(1.0))
-    session.push()
+    push_and_settle(session)
     assert fired == [1.0]
 
-    session.push()  # no intervening feed() -- must fire nothing
+    push_and_settle(session)  # no intervening feed() -- must fire nothing
 
     assert fired == [1.0]
     assert session.repository.get_artifact_record(CalibratedReading).value.value == 1.0
@@ -153,10 +163,10 @@ def test_second_push_with_no_intervening_feed_fires_nothing_any_input_changed():
     session = flow.session()
 
     session.feed(RawReading(1.0))
-    session.push()
+    push_and_settle(session)
     assert fired == [1.0]
 
-    session.push()
+    push_and_settle(session)
 
     assert fired == [1.0]
 
@@ -177,13 +187,13 @@ def test_push_respects_sampled_vs_triggering_eligibility_from_issue_21():
     # A SAMPLED-role feed alone must never make the node eligible, even
     # though it may complete coverage.
     session.feed(CalibrationOffset(0.5))
-    session.push()
+    push_and_settle(session)
     assert fired == []
 
     # A TRIGGERING-role feed does make it eligible, using the latest
     # last-known SAMPLED value.
     session.feed(RawReading(10.0))
-    session.push()
+    push_and_settle(session)
 
     assert fired == ["calibrate"]
     assert session.repository.get_artifact_record(CalibratedReading).value.value == 10.5

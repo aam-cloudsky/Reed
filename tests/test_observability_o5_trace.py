@@ -15,6 +15,8 @@ Covers docs/observability_design.md Section 11.1:
 from __future__ import annotations
 
 import pytest
+from reed.observability.trace import NODE_EVENT_TYPES
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -43,9 +45,11 @@ def test_firing_records_started_then_finished_events():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
-    events = session.trace.events
+    # Reed 3: the trace also records the events of the session itself
+    # (submitted, quiescent); this test is about the firings of nodes.
+    events = tuple(e for e in session.trace.events if e.event_type in NODE_EVENT_TYPES)
     # feed()'s own commit of the externally supplied Measurement also
     # records a "node_finished" TraceEvent (Slice 22E), but never a
     # "node_started" one -- feed() is not a real function call with a
@@ -65,7 +69,7 @@ def test_trace_events_carry_identity_fields():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     for event in session.trace.events:
         assert event.execution_id == session.execution_id
@@ -88,13 +92,15 @@ def test_trace_is_populated_with_no_storage_root_configured():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     assert session.recording_store is None
     assert session.provenance_store is None
     # feed()'s own "node_finished" event plus produce's
-    # "node_started"/"node_finished" pair (Slice 22E).
-    assert len(session.trace) == 3
+    # "node_started"/"node_finished" pair (Slice 22E), and since Reed 3 the
+    # submission of the push and the quiescence that follows it.
+    assert len(session.trace) == 5
+    assert len([e for e in session.trace.events if e.event_type in NODE_EVENT_TYPES]) == 3
 
 
 def test_ring_buffer_drops_oldest_past_capacity():

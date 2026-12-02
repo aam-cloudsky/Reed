@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "reed-sync"
-version = "2.0.0"
+version = "3.0.0"
 description = "A state synchronization engine for declarative dataflow applications"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -53,6 +53,7 @@ LinkedIn = "https://www.linkedin.com/in/davi-guanabara-91b3ab82/"
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    "pytest-timeout>=2.3",
     "ruff>=0.8",
 ]
 otel = [
@@ -77,7 +78,10 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
+timeout = 60
+# A session left unclosed is a leak (Reed 3, I-12): fail the suite on it.
+filterwarnings = ["error::ResourceWarning"]
 addopts = [
     "--cov=reed",
     "--cov-report=term-missing",

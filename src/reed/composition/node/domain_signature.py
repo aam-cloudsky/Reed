@@ -172,10 +172,9 @@ class DomainNodeSignatureParser:
         )
 
     def parse(self) -> DomainNodeSignature:
-        if iscoroutinefunction(self._function):
-            raise TypeError(
-                f"Node function '{self._function.__name__}' cannot be async."
-            )
+        # Reed 3: an `async def` node is accepted; it runs as a task on the
+        # loop of its session. It has no NodeContext (I-13): checked below,
+        # once the parameters are resolved.
 
         if "return" not in self._type_hints:
             raise TypeError(
@@ -201,6 +200,13 @@ class DomainNodeSignatureParser:
             context_memory_type,
             context_output_type,
         ) = self._resolve_parameters()
+
+        if iscoroutinefunction(self._function) and context_parameter_name is not None:
+            raise TypeError(
+                f"Node function '{self._function.__name__}' is an async def node "
+                "and cannot declare a NodeContext (Reed 3, I-13): a task reads "
+                "only the values it was started with."
+            )
 
         self._validate_context_output_type(context_output_type, produced_type)
         self._validate_self_flow(

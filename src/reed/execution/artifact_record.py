@@ -206,13 +206,10 @@ class ArtifactProvenance:
     (by domain type). Additive alongside `dependencies`, not a replacement
     for it: `dependencies` records a dependency's version, this field
     records which instance of that dependency type the version belongs
-    to. Empty by default, exactly like `dependencies` -- neither field is
-    populated by any real node firing yet (Session._commit calls
-    `.advance(...)` with neither keyword); both stay unit-level bookkeeping
-    until a later slice (MI-E, per-instance firing and eligibility) wires
-    them into a real firing's argument resolution, since alignment only
-    has real content once a firing can consume more than one instance of
-    a dependency.
+    to. Empty by default, exactly like `dependencies`. Since Reed 3 (S17)
+    both are populated by every firing of a node: the version and the
+    instance of each non-collective input it read when it started
+    (`Session._input_revisions`); an external value records neither.
     """
 
     def advance(
@@ -294,6 +291,8 @@ class ArtifactRecord(Generic[DomainType]):
         *,
         origin: "ArtifactOrigin",
         producer: Optional["NodeSession"] = None,
+        dependencies: Optional[dict[type, ArtifactVersion]] = None,
+        dependency_instances: Optional[dict[type, "InstanceKey"]] = None,
     ) -> None:
         """
         Publish a new value for this record in place (Slice 22C,
@@ -334,4 +333,12 @@ class ArtifactRecord(Generic[DomainType]):
             )
 
         self.value = value
-        self.provenance.advance(origin=origin, producer=producer)
+        # Reed 3, S17: a value produced by a node records the revisions of
+        # the inputs it used (`dependencies`, by type, and the instance of
+        # each); an external value records none.
+        self.provenance.advance(
+            origin=origin,
+            producer=producer,
+            dependencies=dependencies,
+            dependency_instances=dependency_instances,
+        )

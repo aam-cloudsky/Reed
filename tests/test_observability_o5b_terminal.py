@@ -6,6 +6,7 @@ Execution Trace (design record §1, §8, §22.2).
 from __future__ import annotations
 
 from rich.console import Console
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -35,9 +36,9 @@ def test_render_trace_table_has_one_row_per_firing():
     flow, produce = _make_flow()
     session = flow.session()
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
 
     table = render_trace_table(session.trace)
 
@@ -54,7 +55,7 @@ def test_print_trace_renders_node_id_and_finished_status():
     flow, produce = _make_flow()
     session = flow.session()
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     console = Console(record=True, width=200)
     print_trace(session.trace, console=console)

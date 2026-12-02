@@ -27,6 +27,7 @@ behavior.
 """
 
 from __future__ import annotations
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -60,7 +61,7 @@ def test_a_node_references_its_instrument_exactly_once_no_separate_declaration()
     flow.add(track)  # no instruments= parameter exists anymore
     session = flow.session()
     session.feed(Measurement(91))
-    session.push()
+    push_and_settle(session)
 
     recording = session.node_session(track).recordings[0]
     assert recording.name == Temperature.instrument_name()

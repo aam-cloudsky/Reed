@@ -23,7 +23,21 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Literal
 
-TraceEventType = Literal["node_started", "node_finished"]
+TraceEventType = Literal[
+    "node_started",
+    "node_finished",
+    "submitted",
+    "refused",
+    "merged",
+    "failed",
+    "cancelled",
+    "dropped",
+    "slow",
+    "quiescent",
+]
+
+NODE_EVENT_TYPES = ("node_started", "node_finished")
+"""The kinds that describe the firing of a node; the others describe the session (Reed 3)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +46,17 @@ class TraceEvent:
     One entry in a Session's Level 1 Execution Trace.
 
     `event_type` is `"node_started"` (emitted immediately before a Node's function is
-    called) or `"node_finished"` (emitted after its output has been committed). Both
+    called) or `"node_finished"` (emitted after its output has been committed), or,
+    since Reed 3, one of the kinds that describe the session itself:
+    `"submitted"` and `"refused"` (a push admitted or refused), `"merged"` (a push
+    merged with one still waiting), `"failed"` and `"cancelled"` (a call of a node
+    that ended in an error or was cancelled), `"dropped"` (an event or a result
+    dropped), `"slow"` (a def node above the limit of the session) and
+    `"quiescent"` (the queue empty and no node running). For these, the node
+    fields are empty unless the event concerns one node. Every event carries the
+    number of the submission that caused it, `submission` (I-18), and some an
+    explanation, `detail`: the reason and the types of a refusal, the submission
+    a merged push went into. Both
     carry the same `node_execution_id`/`node_id`/`execution_seq` identity fields
     Recordings and Provenance events already carry (docs/refactor/observability_design.md
     Section 13.1) -- Level 1 is correlated by the same identity, not a separate one.
@@ -49,6 +73,8 @@ class TraceEvent:
     node_execution_id: str
     execution_seq: int
     timestamp: float
+    submission: int | None = None
+    detail: str | None = None
 
 
 class ExecutionTrace:

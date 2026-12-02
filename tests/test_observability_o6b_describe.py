@@ -4,6 +4,7 @@ Slice O7i for dynamically-discovered Instruments (design record §26, §34).
 """
 
 from __future__ import annotations
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -59,7 +60,7 @@ def test_describe_instruments_manifest_reads_past_session_manifest(tmp_path):
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     manifest_path = root / "flows" / flow.flow_id / "instruments.json"
     table = describe_instruments_manifest(manifest_path)
@@ -90,7 +91,7 @@ def test_describe_instruments_manifest_has_no_row_for_a_node_that_never_recorded
     root = tmp_path / ".reed"
     session = flow.session(storage_root=str(root))
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     manifest_path = root / "flows" / flow.flow_id / "instruments.json"
     if not manifest_path.exists():

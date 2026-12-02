@@ -26,6 +26,7 @@ import pytest
 
 from reed import Flow, NodeContext
 from reed.execution.instance_key import InstanceKey
+from support.settle import push_and_settle
 
 
 @dataclass
@@ -82,7 +83,7 @@ def test_two_instances_of_the_same_node_get_independent_memory_objects():
             INSTANCE_B: AircraftState(altitude=2.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     assert len(seen_memory) == 2
     assert seen_memory[0] is not seen_memory[1]
@@ -109,13 +110,13 @@ def test_two_instances_of_the_same_node_get_independent_last_output():
             INSTANCE_B: AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     # Both instances' first firing: no prior committed output for either.
     assert all(previous is None for _, previous in seen)
 
     session.feed_instances({INSTANCE_A: AircraftState(altitude=101.0)})
-    session.push()
+    push_and_settle(session)
 
     # Instance A's second firing must see its OWN last committed output
     # (100.0), never instance B's (200.0) -- last_output is per instance,
@@ -142,7 +143,7 @@ def test_memory_is_memoized_per_instance_across_repeated_access():
             INSTANCE_B: AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     # First firing for each instance: memory starts empty (fresh object).
     assert session.repository.get_artifact_record(
@@ -158,7 +159,7 @@ def test_memory_is_memoized_per_instance_across_repeated_access():
             INSTANCE_B: AircraftState(altitude=250.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     # Second firing: each instance's memory recalls its OWN first-firing
     # altitude (memoized, mutated in place), never the other instance's --
@@ -184,7 +185,7 @@ def test_zero_arg_memory_property_reads_the_singleton_instance():
     session = flow.session()
 
     session.feed(Measurement(6))
-    session.push()
+    push_and_settle(session)
 
     assert session.node_session(track).memory.previous_confidence == 0.6
 
@@ -203,7 +204,7 @@ def test_zero_arg_last_output_property_reads_the_singleton_instance():
     assert session.node_session(track).last_output is None
 
     session.feed(Measurement(4))
-    session.push()
+    push_and_settle(session)
 
     assert session.node_session(track).last_output.value == 4
 
@@ -235,7 +236,7 @@ def test_real_firing_through_push_gives_each_instance_its_own_memory_and_last_ou
             INSTANCE_B: AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     perception_session = session.node_session(perception)
     control_session = session.node_session(control)
@@ -252,7 +253,7 @@ def test_real_firing_through_push_gives_each_instance_its_own_memory_and_last_ou
     assert cmd_b.value.delta == 20.0
 
     session.feed_instances({INSTANCE_A: AircraftState(altitude=110.0)})
-    session.push()
+    push_and_settle(session)
 
     # Instance A's second cascade sees its own prior ControlCommand
     # (10.0) as last_output, never instance B's (20.0).

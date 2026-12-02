@@ -15,6 +15,7 @@ publications.
 """
 
 from __future__ import annotations
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -43,17 +44,17 @@ def test_repeated_firings_of_the_same_node_increment_artifact_version():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     first_record = session.repository.get_artifact_record(Estimate)
     assert first_record.version.number == 1
 
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
     second_record = session.repository.get_artifact_record(Estimate)
     assert second_record.version.number == 2
 
     session.feed(Measurement(3))
-    session.push()
+    push_and_settle(session)
     third_record = session.repository.get_artifact_record(Estimate)
     assert third_record.version.number == 3
 
@@ -103,7 +104,7 @@ def test_earlier_retrieved_records_now_observe_a_later_advance_in_place():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     first_record = session.repository.get_artifact_record(Estimate)
     assert first_record.version.number == 1
     assert first_record.value.value == 1
@@ -146,11 +147,11 @@ def test_provenance_generated_events_carry_distinct_artifact_versions_across_pub
     session = flow.session(storage_root=str(root))
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
     session.feed(Measurement(3))
-    session.push()
+    push_and_settle(session)
 
     run_dir = root / "runs" / session.execution_id
     rows = load_provenance(run_dir)
@@ -192,9 +193,9 @@ def test_two_different_artifact_types_version_independently():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
 
     estimate_record = session.repository.get_artifact_record(Estimate)
     doubled_record = session.repository.get_artifact_record(Doubled)

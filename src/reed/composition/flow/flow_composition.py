@@ -82,12 +82,14 @@ exposed as the top-level `reed.Flow`.
 
 from __future__ import annotations
 
+import inspect
 import hashlib
 import sys
 from typing import Callable, TypeVar
 
 from reed.composition.flow.artifact_dependency_graph import ArtifactDependencyGraph
 from reed.composition.flow.flow_node import FlowNode
+from reed.composition.flow.input_policy import InputPolicy
 from reed.composition.flow.trigger_policy import TriggerPolicy
 from reed.composition.node.domain_node_description import DomainNodeDescriptionBuilder
 from reed.execution.session import Session
@@ -114,6 +116,28 @@ class Flow:
     def __init__(self) -> None:
         self._flow_nodes: list[FlowNode] = []
         self._dependency_graph = ArtifactDependencyGraph()
+        self._input_policies: dict[type, InputPolicy] = {}
+
+    def set_input_policy(self, domain_type: type, policy: InputPolicy) -> None:
+        """
+        Declare the policy of `domain_type` as an input (Reed 3; the
+        contract, Section 5): what a push of that type meets when the chain
+        it reaches is busy. Types without a declaration are LATEST_WINS.
+        Applies to the sessions created afterwards and to those already
+        running, from their next push.
+        """
+        if not isinstance(policy, InputPolicy):
+            raise TypeError(f"policy must be an InputPolicy, got {policy!r}")
+        self._input_policies[domain_type] = policy
+
+    def input_policy(self, domain_type: type) -> InputPolicy:
+        """The policy declared for `domain_type`, LATEST_WINS by default."""
+        return self._input_policies.get(domain_type, InputPolicy.LATEST_WINS)
+
+    @property
+    def input_policies(self) -> "dict[type, InputPolicy]":
+        """The declared policies, by type (a copy)."""
+        return dict(self._input_policies)
 
     @property
     def flow_nodes(self) -> tuple[FlowNode, ...]:
@@ -198,6 +222,8 @@ class Flow:
         *,
         trigger_policy: TriggerPolicy = TriggerPolicy.ALL_INPUTS_CHANGED,
         on_output: Callable[[OutputT], object] | None = None,
+        timeout: float | None = None,
+        require_current: bool = False,
     ) -> FlowNode:
         """
         Register `function` as a Flow-local node participation.
@@ -210,6 +236,19 @@ class Flow:
         `ArtifactDependencyGraph` (Slice 1D -- unique-producer and
         self-flow validation at the composition level), and returns the
         `FlowNode`.
+
+        `timeout` (Reed 3) is the time limit, in seconds, of a task of an
+        `async def` node; it is refused for a def node, which cannot be
+        interrupted (I-10). `require_current` (Reed 3; the rule of the
+        correction F2) is the policy of the
+        node as a consumer: by default it fires with the last committed
+        values of its inputs, even if no longer current; with True it waits
+        while, anywhere up the chain of one of its inputs (for the instance
+        it reads), a call is in progress or the last call failed or was
+        cancelled, and fires with current, consistent inputs once the chain
+        settles. A producer that simply did not fire does not block it.
+        Availability is not affected: the previous values stay readable in
+        snapshots either way.
 
         `trigger_policy` and `on_output` are keyword-only: this is what
         makes `flow.add(my_node, callback, policy)` a `TypeError` rather
@@ -252,10 +291,21 @@ class Flow:
                 function, extra_globalns=caller_globalns
             ).build_definition()
 
+        if timeout is not None:
+            if not inspect.iscoroutinefunction(function):
+                raise ValueError(
+                    "timeout applies only to an async def node: a def node runs "
+                    "inline and cannot be interrupted (Reed 3, I-10)."
+                )
+            if timeout <= 0:
+                raise ValueError("timeout must be a positive number of seconds.")
+
         flow_node = FlowNode(
             definition=definition,
             trigger_policy=trigger_policy,
             on_output=on_output,
+            timeout=timeout,
+            require_current=require_current,
         )
 
         self._dependency_graph.register(flow_node)
@@ -268,6 +318,8 @@ class Flow:
         *,
         storage_root: str | None = None,
         observability: "str | PresentationPolicy | None" = None,
+        queue_size: int = 1000,
+        slow_firing_limit: float = 0.05,
     ) -> Session:
         """
         Create a new `Session` -- one concrete execution instance of this
@@ -279,12 +331,18 @@ class Flow:
         `session()` can be called again, after any number of prior
         `session()` calls.
 
-        The returned `Session` cannot yet execute meaningful computation.
-        `NodeSession` exists as of Slice 2B as an ownership boundary
-        only (`session.node_session(...)`); commit semantics and callback
-        dispatch remain Milestone 2C-2G -- see
-        `reed/execution/session.py`'s and
-        `reed/execution/node_session.py`'s module docstrings for the
-        exact scope.
+        Reed 3: the session starts its own thread and event loop, and its
+        dispatcher of notifications; it is quiescent and empty when it is
+        returned, and `close()` ends it. `queue_size` bounds the events
+        waiting in its queue (a push beyond it returns False);
+        `slow_firing_limit`, in seconds, is the duration above which a
+        firing of a def node is reported (I-10). See
+        `reed/execution/session.py` for the contract.
         """
-        return Session(self, storage_root=storage_root, observability=observability)
+        return Session(
+            self,
+            storage_root=storage_root,
+            observability=observability,
+            queue_size=queue_size,
+            slow_firing_limit=slow_firing_limit,
+        )

@@ -24,6 +24,7 @@ attribute no longer exists; see
 """
 
 from __future__ import annotations
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -63,7 +64,7 @@ def test_node_session_wrap_uses_shared_commit_path():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     record = session.repository.get_artifact_record(Estimate)
     assert record is not None
@@ -85,13 +86,13 @@ def test_repeated_firings_still_advance_the_same_record_in_place():
     session = flow.session()
 
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     first_record = session.repository.get_artifact_record(Estimate)
     assert first_record.version.number == 1
     assert first_record.value.value == 1
 
     session.feed(Measurement(2))
-    session.push()
+    push_and_settle(session)
     second_record = session.repository.get_artifact_record(Estimate)
 
     # Same object, mutated in place -- not a new ArtifactRecord.
@@ -100,7 +101,7 @@ def test_repeated_firings_still_advance_the_same_record_in_place():
     assert first_record.value.value == 2
 
     session.feed(Measurement(3))
-    session.push()
+    push_and_settle(session)
     third_record = session.repository.get_artifact_record(Estimate)
     assert third_record is first_record
     assert first_record.version.number == 3
@@ -124,7 +125,7 @@ def test_first_commit_of_a_type_still_starts_at_artifact_version_initial():
     assert session.repository.get_artifact_record(Estimate) is None
 
     session.feed(Measurement(7))
-    session.push()
+    push_and_settle(session)
 
     record = session.repository.get_artifact_record(Estimate)
     assert record is not None
@@ -132,7 +133,8 @@ def test_first_commit_of_a_type_still_starts_at_artifact_version_initial():
     assert record.version.number == 1
     assert record.provenance.origin is ArtifactOrigin.NODE
     assert record.provenance.producer is session.node_session(produce)
-    assert record.provenance.dependencies == {}
+    # Reed 3 (S17): a value of a node records the revisions of its inputs.
+    assert record.provenance.dependencies == {Measurement: ArtifactVersion.initial()}
 
 
 def test_node_session_no_longer_has_a_private_provenance_field():
@@ -150,7 +152,7 @@ def test_node_session_no_longer_has_a_private_provenance_field():
 
     # And this holds after a real firing too, not just before one.
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
     assert not hasattr(node_session, "_provenance")
     assert "_provenance" not in vars(node_session)
 

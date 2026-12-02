@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from reed import Flow, TriggerPolicy
 from reed.execution.instance_key import InstanceKey
+from support.settle import push_and_settle
 
 INSTANCE_A = InstanceKey(key="A")
 INSTANCE_B = InstanceKey(key="B")
@@ -67,7 +68,7 @@ def test_per_instance_node_reads_a_singleton_scoped_broadcast_dependency():
             INSTANCE_B: AircraftState(altitude=200.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     assert sorted(calls) == [(100.0, 0.5), (200.0, 0.5)]
 
@@ -95,7 +96,7 @@ def test_all_inputs_changed_eligibility_merges_singleton_freshness_with_instance
     # AircraftState<A> arrives, but DeltaT has never been fed at all --
     # not fully covered, must not fire.
     session.feed_instances({INSTANCE_A: AircraftState(altitude=1.0)})
-    session.push()
+    push_and_settle(session)
     assert calls == []
 
     # DeltaT is now fed, once, at singleton scope. ALL_INPUTS_CHANGED
@@ -104,7 +105,7 @@ def test_all_inputs_changed_eligibility_merges_singleton_freshness_with_instance
     # (singleton, not A), so this only fires if broadcasting correctly
     # merges that freshness into instance A's own effective fresh set.
     session.feed(DeltaT(seconds=0.1))
-    session.push()
+    push_and_settle(session)
 
     assert calls == [1.0]
 
@@ -122,7 +123,7 @@ def test_instance_specific_value_overrides_the_singleton_broadcast_value_for_the
 
     session.feed(DeltaT(seconds=0.1))
     session.feed_instances({INSTANCE_A: DeltaT(seconds=99.0)})
-    session.push()
+    push_and_settle(session)
 
     obs_a = session.repository.get_artifact_record(
         Observation, instance=INSTANCE_A
@@ -152,7 +153,7 @@ def test_broadcast_dependency_participates_correctly_mid_cascade():
             INSTANCE_B: AircraftState(altitude=20.0),
         }
     )
-    session.push()
+    push_and_settle(session)
 
     # `control` never received DeltaT under INSTANCE_A or INSTANCE_B
     # directly -- only Observation arrives per instance via the cascade.
@@ -181,7 +182,7 @@ def test_updating_only_the_broadcast_value_does_not_retroactively_refire_an_unto
 
     session.feed(DeltaT(seconds=0.1))
     session.feed_instances({INSTANCE_A: AircraftState(altitude=1.0)})
-    session.push()
+    push_and_settle(session)
     assert calls == [(1.0, 0.1)]
 
     # Explicit non-goal (see SliceContract): refeeding only the broadcast
@@ -189,7 +190,7 @@ def test_updating_only_the_broadcast_value_does_not_retroactively_refire_an_unto
     # retroactively re-attempt instance A this push() -- there is no
     # fresh entry seeded under A or under singleton-as-A.
     session.feed(DeltaT(seconds=0.2))
-    session.push()
+    push_and_settle(session)
 
     assert calls == [(1.0, 0.1)]
 
@@ -207,7 +208,7 @@ def test_singleton_only_flow_is_completely_unaffected():
 
     session.feed(AircraftState(altitude=5.0))
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
 
     assert calls == [(5.0, 1.0)]
     assert session.repository.get_artifact_record(Observation).value.altitude == 6.0

@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from reed import Collective, Flow, InstanceKey, Sampled, TriggerPolicy
+from support.settle import push_and_settle
 
 INSTANCE_A = InstanceKey(key="A")
 INSTANCE_B = InstanceKey(key="B")
@@ -66,7 +67,7 @@ def test_collective_parameter_resolves_the_currently_known_instances():
         }
     )
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
 
     assert sorted(seen[-1]) == [100.0, 200.0]
     summary = session.repository.get_artifact_record(FleetSummary).value
@@ -93,7 +94,7 @@ def test_collective_parameter_is_an_empty_tuple_before_any_instance_commits():
     # No AircraftState has ever been fed -- the collective dependency
     # must not block coverage; it resolves to an empty collection.
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
 
     summary = session.repository.get_artifact_record(FleetSummary).value
     assert summary.count == 0
@@ -122,10 +123,10 @@ def test_collective_only_input_fires_once_per_batch_of_instances():
             INSTANCE_B: AircraftState(altitude=2.0),
         }
     )
-    session.push()
+    push_and_settle(session)
     assert calls == [2]
 
-    session.push()
+    push_and_settle(session)
     assert calls == [2], "no new instances: no new firing"
 
 
@@ -146,7 +147,7 @@ def test_collective_batch_counts_as_one_arrival_under_all_inputs_changed():
     # The tick alone is not enough: ALL_INPUTS_CHANGED also waits for the
     # Collective input, which has not changed yet.
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
     assert calls == []
 
     # One feed_instances() call is one arrival, however many instances it
@@ -157,7 +158,7 @@ def test_collective_batch_counts_as_one_arrival_under_all_inputs_changed():
             INSTANCE_B: AircraftState(altitude=60.0),
         }
     )
-    session.push()
+    push_and_settle(session)
     assert calls == [2]
 
 
@@ -176,7 +177,7 @@ def test_collective_dependency_composes_with_broadcasting_as_its_triggering_part
 
     session.feed_instances({INSTANCE_A: AircraftState(altitude=10.0)})
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
 
     first = session.repository.get_artifact_record(FleetSummary).value
     assert first.count == 1
@@ -186,7 +187,7 @@ def test_collective_dependency_composes_with_broadcasting_as_its_triggering_part
     # currently stands -- one more instance since the last tick.
     session.feed_instances({INSTANCE_B: AircraftState(altitude=20.0)})
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
 
     second = session.repository.get_artifact_record(FleetSummary).value
     assert second.count == 2
@@ -209,7 +210,7 @@ def test_existing_sampled_annotation_detection_is_completely_unaffected():
 
     session.feed(DeltaT(seconds=0.5))
     session.feed(AircraftState(altitude=1.0))
-    session.push()
+    push_and_settle(session)
 
     # Sampled still contributes to coverage but never triggers by
     # itself, exactly as before Slice MI-H introduced Collective.

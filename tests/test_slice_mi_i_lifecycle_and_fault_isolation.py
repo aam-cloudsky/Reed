@@ -29,6 +29,7 @@ from dataclasses import dataclass
 import pytest
 
 from reed import Collective, Flow, InstanceKey
+from support.settle import push_and_settle
 
 INSTANCE_A = InstanceKey(key="A")
 INSTANCE_B = InstanceKey(key="B")
@@ -59,9 +60,9 @@ def test_replacing_an_already_known_instance_works_via_existing_machinery():
     session = flow.session()
 
     session.feed_instances({INSTANCE_A: AircraftState(altitude=100.0)})
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
     session.feed_instances({INSTANCE_A: AircraftState(altitude=150.0)})
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
 
     record = session.repository.get_artifact_record(
         AircraftState, instance=INSTANCE_A
@@ -75,13 +76,13 @@ def test_removed_instance_disappears_from_the_repository():
     session = flow.session()
 
     session.feed_instances({INSTANCE_A: AircraftState(altitude=100.0)})
-    session.push()  # feed only stages the value; push() applies it (#34)
+    push_and_settle(session)  # feed only stages the value; push() applies it (#34)
     assert session.repository.get_artifact_record(
         AircraftState, instance=INSTANCE_A
     ) is not None
 
     removed = session.remove_instance(AircraftState, INSTANCE_A)
-    session.push()  # remove_instance only stages the removal; push() applies it (#34)
+    push_and_settle(session)  # remove_instance only stages the removal; push() applies it (#34)
 
     assert removed is True
     assert (
@@ -108,12 +109,12 @@ def test_removed_instance_disappears_from_a_collective_dependencys_view():
         }
     )
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
     assert session.repository.get_artifact_record(FleetSummary).value.count == 2
 
     session.remove_instance(AircraftState, INSTANCE_A)
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
 
     assert session.repository.get_artifact_record(FleetSummary).value.count == 1
 
@@ -130,20 +131,20 @@ def test_removed_instance_no_longer_blocks_or_satisfies_coverage_from_stale_stat
     session = flow.session()
 
     session.feed_instances({INSTANCE_A: AircraftState(altitude=1.0)})
-    session.push()
+    push_and_settle(session)
     assert calls == [1.0]
 
     session.remove_instance(AircraftState, INSTANCE_A)
 
     # A second push() with no intervening feed for A must not resurrect
     # a firing from the now-removed, stale last-known value.
-    session.push()
+    push_and_settle(session)
     assert calls == [1.0]
 
     # Feeding instance A again after removal works exactly like a fresh
     # first arrival.
     session.feed_instances({INSTANCE_A: AircraftState(altitude=2.0)})
-    session.push()
+    push_and_settle(session)
     assert calls == [1.0, 2.0]
 
 
@@ -180,7 +181,7 @@ def test_a_firing_failure_for_one_instance_aborts_the_whole_propagation():
     )
 
     with pytest.raises(ValueError, match="negative altitude"):
-        session.push()
+        push_and_settle(session)
 
     assert calls == [-1.0]
     assert (
@@ -213,6 +214,6 @@ def test_quiescence_is_caller_controlled_via_feed_instances_then_push():
         }
     )
     session.feed(DeltaT(seconds=1.0))
-    session.push()
+    push_and_settle(session)
 
     assert session.repository.get_artifact_record(FleetSummary).value.count == 3

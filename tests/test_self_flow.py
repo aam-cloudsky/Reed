@@ -29,6 +29,7 @@ from reed.composition.node.domain_node_description import (
     DomainNodeDefinition,
     DomainNodeDescription,
 )
+from support.settle import push_and_settle
 
 
 @dataclass(frozen=True)
@@ -111,7 +112,7 @@ def test_the_self_input_reads_the_value_committed_before_the_firing():
 
     for n in range(3):
         session.feed(Tick(n))
-        session.push()
+        push_and_settle(session)
 
     assert seen == [0, 1, 2]
     assert session.snapshot()[Count] == Count(3)
@@ -122,7 +123,7 @@ def test_the_node_does_not_fire_before_an_initial_state_exists():
     session = _counter_flow(seen).session(observability="silent")
 
     session.feed(Tick(0))
-    session.push()
+    push_and_settle(session)
 
     assert seen == []
 
@@ -132,10 +133,10 @@ def test_its_own_commit_never_triggers_the_node_again():
     session = _counter_flow(seen).session(observability="silent")
     session.feed(Count(0))
     session.feed(Tick(0))
-    session.push()
+    push_and_settle(session)
 
-    session.push()
-    session.push()
+    push_and_settle(session)
+    push_and_settle(session)
 
     assert seen == [0]
 
@@ -156,11 +157,11 @@ def test_feed_overwrites_the_state_and_leaves_last_output_alone():
     session = flow.session(observability="silent")
     session.feed(Count(0))
     session.feed(Tick(0))
-    session.push()
+    push_and_settle(session)
 
     session.feed(Count(100))
     session.feed(Tick(1))
-    session.push()
+    push_and_settle(session)
 
     # The Sampled self-input reads the current value of the type (100,
     # fed); last_output is what this node produced (1).
@@ -186,7 +187,7 @@ def test_a_sampled_collective_self_input_gives_jacobi_consensus():
         dict(zip(keys, (Position(0.0), Position(30.0), Position(60.0))))
     )
     session.feed_instances({key: Tick(1) for key in keys})
-    session.push()
+    push_and_settle(session)
 
     positions = session.snapshot().instances(Position)
     assert [positions[key] for key in keys] == [Position(30.0)] * 3
@@ -210,18 +211,18 @@ def test_a_sampled_collective_input_does_not_trigger():
     flow.add(summary, trigger_policy=TriggerPolicy.ANY_INPUT_CHANGED)
     session = flow.session(observability="silent")
     session.feed(Tick(0))
-    session.push()
+    push_and_settle(session)
     assert calls == [0]
 
     # New instances of Position arrive, but no Tick: a Sampled collective
     # is read at the next firing, it does not cause one.
     keys = [InstanceKey(key=k) for k in ("a", "b")]
     session.feed_instances(dict(zip(keys, (Position(0.0), Position(10.0)))))
-    session.push()
+    push_and_settle(session)
     assert calls == [0]
 
     session.feed(Tick(1))
-    session.push()
+    push_and_settle(session)
     assert calls == [0, 2]
 
 

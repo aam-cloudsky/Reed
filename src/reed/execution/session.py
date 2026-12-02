@@ -1,65 +1,107 @@
 """
-Session: one concrete execution of a `Flow`.
+Session: one concrete execution of a `Flow` (Reed 3, the asynchronous engine).
 
     flow = Flow()
     flow.add(...)
-    session = flow.session()
-    session.feed(value)          # stage a value
-    session.push()               # apply staged values, propagate to quiescence
-    snapshot = session.snapshot()
-    snapshot = session.invoke(value)   # feed -> push -> snapshot
+    session = flow.session()             # starts the thread and the loop of Reed
+    session.on_change(Result, show)      # subscribe first
+    session.feed(value)                  # stage a value
+    session.push()                       # True at once: the event is in the queue
+    snapshot = session.snapshot()        # the state of the last completed propagation
+    session.close()
 
 A `Session` owns everything specific to one execution, never shared with
 another `Session` of the same `Flow`: its repository (`ArtifactRepository`,
 the single source of truth for committed values), one `NodeSession` per
 node (node memory and last output), the freshness bookkeeping that decides
-which nodes fire, the staged operations, and its observability state
-(trace, recordings, provenance).
+which nodes fire, the staged operations, its queue of events, the record of
+the states of its nodes, its subscriptions, and its observability state
+(trace, recordings, provenance). It owns two threads: the thread of Reed,
+`reed-<execution id>`, which runs an asyncio event loop with the queue and
+its consumer, and the dispatcher of notifications, `reed-notify-<execution
+id>`. Both start with the session and end with `close()`.
 
-Contract
---------
+Contract (docs/refactor/architectural_invariants.md, I-1 to I-20)
+-----------------------------------------------------------------
 - **Staged input.** `feed()`, `feed_instances()` and `remove_instance()`
   only stage an operation keyed by (domain type, instance); the last
-  operation on a key wins and there is no queue. `push()` applies the
-  staged operations when it starts, so it works on what was fed before it
-  began. Anything fed during a `push()` waits for the next one.
-- **Supersteps.** `push()` runs the affected nodes in supersteps until no
-  node has pending freshness. Workers of one superstep read the state
-  committed before it; their outputs are committed together at the
-  superstep barrier. A node runs at most once per `push()`.
+  operation on a key wins. Each call is atomic; the staging is shared by
+  all threads (I-19).
+- **Push.** `push()` takes the staged operations and admits them as one
+  event of the queue, atomically, and returns True at once; it returns
+  False, leaving them staged, if the session is closed or the queue is full
+  (I-4). Every admitted push gets a submission number, carried by every
+  event it causes (I-18). push may be called from any thread, a node or a
+  callback included.
+- **Consumer.** One consumer on the thread of Reed takes one event at a
+  time and runs one propagation for it; it is the only writer of the
+  repository, and propagations never overlap (I-1, I-2).
+- **Supersteps.** A propagation runs the affected nodes in supersteps until
+  no node has pending freshness, as a push of Reed 2. Workers of one
+  superstep read the state committed before it; their outputs are committed
+  together at the superstep barrier. A node runs at most once per
+  propagation.
 - **Failure.** If a worker raises, or returns a value whose type is not its
   declared output type, nothing from that superstep is committed and the
   node memories touched by it are restored. Supersteps committed earlier in
-  the same `push()` stay committed.
+  the same propagation stay committed. The node is recorded as failed with
+  its error, reported by events; the error never leaves the thread of Reed,
+  and the consumer goes on (I-11).
 - **Triggering and sampled inputs.** A `Sampled` input is required to call
   the node but its arrival never fires the node by itself; `TriggerPolicy`
   decides eligibility over triggering inputs only.
-- **Threads.** A `Session` is meant to be driven from one thread. `push()`
-  calls from different threads are serialized, a `push()` from inside a
-  running `push()` raises `RuntimeError`, and `feed()` never blocks on a
-  running `push()`. `snapshot()` is not synchronized with a running
-  `push()`.
+- **Snapshot.** `snapshot()` returns the state published at the end of the
+  last completed propagation, never a partial one (I-6).
+- **Notifications.** Every commit is notified to the `on_output` of its
+  producer and to the subscribers of `on_change`, and every change of state
+  to the subscribers of `on_state_change`, by one dispatcher, in order,
+  outside the path of propagation; a failing callback is recorded in
+  `callback_failures` (I-7, I-8). The notifications of a propagation are
+  handed to the dispatcher after its snapshot is published, so a callback
+  finds in `snapshot()` at least the state that notified it.
+- **Quiescence.** When the queue is empty and no node is running, Reed
+  announces quiescence with the number of the last submission processed
+  (I-11). Quiescence says nothing about success.
+- **Duration.** A def node must be fast; a firing above `slow_firing_limit`
+  is reported, never interrupted (I-10).
+- **Closing.** `close()` refuses new pushes, drops the events still queued,
+  cancels the tasks, ends the loop and its threads (I-12). A session is a
+  context manager: `with flow.session() as session:` closes it at the end of
+  the block. The threads hold no reference to the session; one collected
+  without `close()` emits a `ResourceWarning` and ends its threads.
 """
 
 from __future__ import annotations
 
-import asyncio
-import inspect
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
+import asyncio
 import functools
+import logging
 import threading
 import time
 import types
 import typing
 import uuid
+import warnings
+import weakref
 from pathlib import Path
 
 from reed.composition.flow.trigger_policy import TriggerPolicy
 from reed.composition.node.artifact_descriptor import InputRole
 from reed.execution.node_session import NodeSession
 from reed.execution.propagation import PropagationPlan
+from reed.execution.notifications import Dispatcher
+from reed.execution.runtime import ReedThread
+from reed.composition.flow.input_policy import InputPolicy
+from reed.execution.states import (
+    ArtifactState,
+    NodeRecord,
+    NodeState,
+    PushAdmission,
+    StateChange,
+)
 from reed.execution.snapshot import Snapshot
 from reed.observability.identity import NodeExecutionIdentity
 from reed.observability.provenance import ProvenanceEvent
@@ -77,11 +119,14 @@ from reed.observability.storage import (
     merge_discovered_instruments,
     write_manifest,
 )
-from reed.execution.artifact_record import ArtifactOrigin, ArtifactRecord
+from reed.execution.artifact_record import ArtifactOrigin, ArtifactRecord, ArtifactVersion
+from collections import deque
 from collections.abc import Mapping
 from reed.execution.instance_key import InstanceKey
 from reed.synchronization.artifact_repository import ArtifactRepository
 from reed.transportation.bus import Bus
+
+_logger = logging.getLogger("reed")
 
 if TYPE_CHECKING:
     from reed.composition.flow.flow_composition import Flow
@@ -140,6 +185,132 @@ class _StagedFiring:
     identity: NodeExecutionIdentity
     value: object
     used_events: "tuple[ProvenanceEvent, ...]"
+    dependencies: "dict[type, ArtifactVersion] | None" = None
+    dependency_instances: "dict[type, InstanceKey] | None" = None
+
+
+@dataclass(frozen=True)
+class _TaskStart:
+    """
+    The firing of an async def node, decided in a superstep and started at
+    its barrier (Reed 3, S11): the task is created only if the superstep
+    commits, with the values of the inputs of that moment.
+    """
+
+    flow_node: "FlowNode"
+    instance: InstanceKey
+    identity: NodeExecutionIdentity
+    call_kwargs: "dict[str, object]"
+    used_events: "tuple[ProvenanceEvent, ...]"
+    depth: int
+    dependencies: "dict[type, ArtifactVersion] | None" = None
+    dependency_instances: "dict[type, InstanceKey] | None" = None
+
+
+@dataclass(eq=False)
+class _Firing:
+    """One running task of an async def node, numbered per (node, instance)."""
+
+    flow_node: "FlowNode"
+    instance: InstanceKey
+    number: int
+    identity: NodeExecutionIdentity
+    used_events: "tuple[ProvenanceEvent, ...]"
+    submission: "int | None"
+    cancellable: bool
+    depth: int
+    start_time: float
+    dependencies: "dict[type, ArtifactVersion] | None" = None
+    dependency_instances: "dict[type, InstanceKey] | None" = None
+    task: "asyncio.Task | None" = None
+    overtaken: bool = False
+
+
+@dataclass(frozen=True)
+class _ResultEvent:
+    """
+    The end of a task, as an event of the queue (Reed 3, I-3): a value, an
+    error, or a cancellation. It carries the submission that started the
+    task (I-18).
+    """
+
+    firing: _Firing
+    outcome: str  # "value", "failed" or "cancelled"
+    value: object = None
+    error: "BaseException | None" = None
+    duration: float = 0.0
+
+    @property
+    def submission(self) -> "int | None":
+        return self.firing.submission
+
+
+async def _run_task(start: _TaskStart) -> object:
+    """
+    The task of one firing of an async def node: call the node with the
+    values it was started with (I-3), within the time limit of the node, if
+    it has one (stage 3). When the limit passes, the call is cancelled and
+    the task fails with `TimeoutError`. A module function, so that a running
+    task holds no reference to its session (correction F3).
+    """
+    call = start.flow_node.definition.function(**start.call_kwargs)
+    limit = start.flow_node.timeout
+    if limit is None:
+        return await call
+    try:
+        return await asyncio.wait_for(call, limit)
+    except TimeoutError:
+        raise TimeoutError(
+            f"{start.flow_node.node_id} passed its time limit of {limit} s"
+        ) from None
+
+
+def _drain_session(session_ref: "weakref.ref[Session]") -> None:
+    """Run the consumer of a session, if it still exists (correction F3)."""
+    session = session_ref()
+    if session is not None:
+        session._drain()
+
+
+def _task_done(session_ref: "weakref.ref[Session]", firing: "_Firing", task: "asyncio.Task") -> None:
+    """Hand the end of a task to its session, if it still exists (correction F3)."""
+    session = session_ref()
+    if session is not None:
+        session._on_task_done(firing, task)
+
+
+def _finalize_session(reed_thread: ReedThread, dispatcher: Dispatcher, execution_id: str) -> None:
+    """
+    Called when a session is collected without close() (correction F3): warn,
+    as Python does for an unclosed file, and end its threads. It never waits
+    for them, since it may run on one of them; the loop cancels its tasks as
+    it ends.
+    """
+    warnings.warn(
+        f"unclosed Session {execution_id}: use 'with flow.session() as session:' "
+        "or call session.close()",
+        ResourceWarning,
+        stacklevel=2,
+    )
+    reed_thread.stop(wait=False)
+    dispatcher.stop(wait=False)
+
+
+@dataclass(frozen=True)
+class _InputEvent:
+    """
+    One admitted push: its submission number, the operations it took, and
+    what the policies of its types allow (Reed 3, stage 3): `mergeable` if
+    every type is LATEST_WINS (a later push of the same types may be merged
+    into it while it waits), `cancellable` if no type is PRESERVE_ALL (its
+    firings may overtake, and be overtaken by, other latest-wins firings).
+    """
+
+    submission: int
+    operations: "dict[tuple[type, InstanceKey], tuple[str, object]]"
+    types: frozenset = frozenset()
+    mergeable: bool = False
+    cancellable: bool = True
 
 
 class Session:
@@ -154,7 +325,18 @@ class Session:
         *,
         storage_root: str | None = None,
         observability: "str | PresentationPolicy | None" = None,
+        queue_size: int = 1000,
+        slow_firing_limit: float = 0.05,
     ) -> None:
+        if queue_size < 1:
+            raise ValueError("queue_size must be a positive integer.")
+        if slow_firing_limit <= 0:
+            raise ValueError("slow_firing_limit must be a positive number of seconds.")
+        # Reed 3 (I-10): a def node runs inline on the thread of Reed and
+        # must be fast. Every firing is measured; one above this limit, in
+        # seconds, is reported (a warning on the logger "reed" and a "slow"
+        # event in the trace), never interrupted.
+        self._slow_firing_limit = slow_firing_limit
         self._flow = flow
         self._repository = ArtifactRepository(bus=Bus.create())
         self._node_sessions: dict[FlowNode, NodeSession] = {}
@@ -191,7 +373,6 @@ class Session:
             self._recording_store = CSVRecordingStore(run_dir / "recordings.csv")
             self._provenance_store = CSVProvenanceStore(run_dir / "provenance.csv")
         self.callback_failures: list[BaseException] = []
-        self._pending_callback_coroutines: list[Any] = []
         # Slice 2I: per-(Session, FlowNode) join-state bookkeeping for the
         # cascade's TriggerPolicy eligibility check -- see module
         # docstring's "Multi-input joins" section. `_last_known_values`
@@ -213,21 +394,80 @@ class Session:
         # to, so there is no existing-caller behavior to protect by
         # defaulting it off.
         self._trace = ExecutionTrace()
-        # push() (issue #31): calls from different threads are serialized by
-        # `_push_lock`; a call from the thread already inside push() (for
-        # example from an on_output callback) is rejected, since it would
-        # interleave two propagation plans.
-        self._push_lock = threading.Lock()
-        self._push_owner: int | None = None
         # Issue #34: feed()/feed_instances()/remove_instance() only stage an
         # operation here, keyed by (domain type, instance); the last
-        # operation on a key wins and there is no queue. push() applies the
-        # whole dictionary when it starts, so a push works on the state fed
-        # before it began, and a value fed during a push waits for the next
-        # one. `_pending_lock` guards only the dictionary swap, so feed()
-        # never waits for a running push().
+        # operation on a key wins. Reed 3 (I-4, I-19): push() takes the whole
+        # dictionary and admits it as one event of the queue, in one atomic
+        # step under `_pending_lock`; the same lock guards the queue, the
+        # submission counter and the closing flag. Each call of feed and
+        # push is atomic; the staging is shared by all threads.
         self._pending: dict[tuple[type, InstanceKey], tuple[str, object]] = {}
         self._pending_lock = threading.Lock()
+        # Reed 3: the queue of events, consumed one at a time on the thread
+        # of Reed by `_drain` (I-1, I-2). `_submission_counter` numbers the
+        # admitted pushes (I-18); `_current_submission` is the number of the
+        # event being processed, carried by every event it causes.
+        self._queue_size = queue_size
+        # Correction F4: the bound counts only the pushes waiting in the
+        # queue; the results of tasks cannot be refused and do not count.
+        self._queued_inputs = 0
+        self._events: deque[_InputEvent] = deque()
+        self._submission_counter = 0
+        self._current_submission: int | None = None
+        self._last_processed = 0
+        self._drain_scheduled = False
+        self._closed = False
+        # Reed 3: the record of node states (`state(node)`) and the
+        # subscriptions. The records are immutable and replaced whole, so
+        # they can be read from any thread; the tuples of subscribers are
+        # replaced whole under `_subscribe_lock`.
+        self._node_records: dict[FlowNode, NodeRecord] = {}
+        # Reed 3, stage 2: tasks of async def nodes. Every firing of a
+        # (node, instance) gets the next number; results are committed in
+        # that order (I-20), a result arriving before its turn is held.
+        # `_displayed` is the last state reported per node: RUNNING while a
+        # task of the node runs, WAITING while a task upstream of it runs,
+        # else the state of its last call.
+        self._firing_numbers: dict[tuple[FlowNode, InstanceKey], int] = {}
+        self._next_to_commit: dict[tuple[FlowNode, InstanceKey], int] = {}
+        self._held_results: dict[tuple[FlowNode, InstanceKey], dict[int, _ResultEvent]] = {}
+        self._open_firings: dict[tuple[FlowNode, InstanceKey], dict[int, _Firing]] = {}
+        self._running_tasks: dict[FlowNode, int] = {}
+        # Tasks started whose end has not been processed yet, per node: the
+        # chain stays busy for admission until the result is committed.
+        self._unfinished: dict[FlowNode, int] = {}
+        self._unfinished_keys: dict[tuple[FlowNode, InstanceKey], int] = {}
+        # Correction F2: the outcome of the last call of each (node,
+        # instance), and the consumers that require current inputs and are
+        # blocked now, with the reason.
+        self._last_outcome: dict[tuple[FlowNode, InstanceKey], NodeState] = {}
+        self._blocked: dict[tuple[FlowNode, InstanceKey], str] = {}
+        self._tasks_running = 0
+        self._displayed: dict[FlowNode, tuple[NodeState, str | None]] = {}
+        self._ancestors: dict[FlowNode, frozenset] = {}
+        self._ancestors_size = -1
+        # Stage 3: whether the event being processed lets a newer firing
+        # cancel an older task (latest wins); the types of the input event
+        # being processed (for admission); the last admission reported per
+        # type with a declared policy; the chains of the types.
+        self._current_cancellable = True
+        self._processing_types: frozenset = frozenset()
+        self._admissions: dict[type, bool] = {}
+        self._admission_lock = threading.Lock()
+        self._chains: dict[type, tuple] = {}
+        self._chains_size = -1
+        # Reed 3 (I-6): the snapshot published at the end of the last
+        # completed propagation. Replacing one reference is atomic, so
+        # snapshot() can return it from any thread.
+        self._published: Snapshot = Snapshot({})
+        # Reed 3 (correction F1): the notifications produced by a propagation
+        # are held until its snapshot is published.
+        self._holding_notifications = False
+        self._held_notifications: list = []
+        self._reported_error: BaseException | None = None
+        self._subscribe_lock = threading.Lock()
+        self._state_subscribers: tuple[Callable[[StateChange], object], ...] = ()
+        self._change_subscribers: dict[type, tuple[Callable[[Any], object], ...]] = {}
 
         # Milestone O7, Slice O7d: the terminal presentation layer is a
         # pure *consumer* of the identity/trace/recording data above --
@@ -240,6 +480,22 @@ class Session:
         # renderer (or `NullPresenter`, a total no-op, for `silent`).
         self._presentation_policy = resolve_presentation_policy(observability)
         self._presenter = build_presenter(self._presentation_policy)
+
+        # Reed 3: the session owns a thread running an asyncio event loop
+        # for its whole life (docs/refactor/architectural_invariants.md, I-1
+        # to I-3, I-12), and a dispatcher of notifications with a thread of
+        # its own (I-7, I-8). Both are started here and ended by close().
+        self._dispatcher = Dispatcher(
+            f"reed-notify-{self._execution_id[:8]}", self.callback_failures
+        )
+        self._reed_thread = ReedThread(f"reed-{self._execution_id[:8]}")
+        # Correction F3: the threads hold no reference to the session, so an
+        # abandoned session can be collected; this finalizer then warns and
+        # ends them. close() detaches it.
+        self._finalizer = weakref.finalize(
+            self, _finalize_session, self._reed_thread, self._dispatcher, self._execution_id
+        )
+        self._finalizer.atexit = False
 
     @property
     def flow(self) -> Flow:
@@ -360,6 +616,8 @@ class Session:
         origin: "ArtifactOrigin",
         producer: "NodeSession | None" = None,
         instance: "InstanceKey | None" = None,
+        dependencies: "dict[type, ArtifactVersion] | None" = None,
+        dependency_instances: "dict[type, InstanceKey] | None" = None,
     ) -> "ArtifactRecord":
         """
         The one shared commit operation (Slice 22D,
@@ -391,13 +649,28 @@ class Session:
         `producer`, same empty `dependencies`. Stores the new record via
         `self.repository.set_artifact_record(...)` and returns it.
         """
+        # Reed 3, S17: an external value records no dependencies; a value of
+        # a node records the revisions of the inputs it used.
+        if origin is ArtifactOrigin.EXTERNAL:
+            dependencies, dependency_instances = {}, {}
         existing = self._repository.get_artifact_record(type(value), instance=instance)
         if existing is not None:
-            existing.advance(value, origin=origin, producer=producer)
+            existing.advance(
+                value,
+                origin=origin,
+                producer=producer,
+                dependencies=dependencies,
+                dependency_instances=dependency_instances,
+            )
             return existing
 
         record = ArtifactRecord(value=value)
-        record.provenance.advance(origin=origin, producer=producer)
+        record.provenance.advance(
+            origin=origin,
+            producer=producer,
+            dependencies=dependencies,
+            dependency_instances=dependency_instances,
+        )
         self._repository.set_artifact_record(record, instance=instance)
         return record
 
@@ -424,9 +697,19 @@ class Session:
             self._pending[key] = operation
 
     def _apply_pending(self) -> None:
-        """Apply every staged operation, in staging order (issue #34)."""
+        """
+        Take the staged operations and apply them on the calling thread,
+        without propagating. Used only by tests of the staging (issue #34);
+        it must never be called while the session processes an event.
+        """
         with self._pending_lock:
             pending, self._pending = self._pending, {}
+        self._apply_operations(pending)
+
+    def _apply_operations(
+        self, pending: "dict[tuple[type, InstanceKey], tuple[str, object]]"
+    ) -> None:
+        """Apply the operations of one input event, in staging order (issue #34)."""
         for (domain_type, instance), (kind, value) in pending.items():
             if kind == "feed":
                 self._apply_feed(value)
@@ -466,9 +749,7 @@ class Session:
         self._record_trace_event("node_finished", identity)
         self._emit_generated_provenance_event(record, identity)
 
-        producer_node = self._flow.dependency_graph.producer_of(domain_type)
-        if producer_node is not None:
-            self._dispatch_on_output(producer_node, record.value)
+        self._notify_commit(record.value)
 
     def feed_instances(self, values: "Mapping[InstanceKey, object]") -> None:
         """
@@ -494,8 +775,12 @@ class Session:
             )
         domain_type = next(iter(domain_types))
 
-        for instance, value in values.items():
-            self._stage((domain_type, instance), ("feed_instance", value))
+        # One call is atomic (I-19): every instance is staged under one lock.
+        with self._pending_lock:
+            for instance, value in values.items():
+                key = (domain_type, instance)
+                self._pending.pop(key, None)
+                self._pending[key] = ("feed_instance", value)
 
     def _apply_feed_instance(self, instance: "InstanceKey", value: object) -> None:
         """Commit one staged `feed_instances` value (see `feed_instances`)."""
@@ -520,19 +805,30 @@ class Session:
         self._record_trace_event("node_finished", identity)
         self._emit_generated_provenance_event(record, identity, instance=instance)
 
-        producer_node = self._flow.dependency_graph.producer_of(domain_type)
-        if producer_node is not None:
-            self._dispatch_on_output(producer_node, record.value)
+        self._notify_commit(record.value)
 
-    def push(self) -> None:
+    def push(self) -> bool:
         """
-        Apply the staged operations, then drive every pending change to
-        quiescence in supersteps (issues #31, #34;
-        docs/refactor/architectural_invariants.md #18, #19, #31, #32, #34-#38).
+        Offer the operations staged so far to the queue of Reed as one input
+        event (Reed 3; the contract, Sections 3 to 5; invariants I-4, I-18,
+        I-19).
 
-        0. The operations staged by `feed()`, `feed_instances()` and
-           `remove_instance()` are applied first, in staging order. Anything
-           staged while this `push()` runs waits for the next one.
+        Taking the staged operations and admitting the event are one atomic
+        step. If the event is admitted, it gets the next submission number,
+        a `submitted` event is recorded in the trace with that number, and
+        `True` is returned at once: the propagation runs later, on the thread
+        of Reed, and what follows is reported by events (`on_change`,
+        `on_state_change`, the trace). If it is refused (the session is
+        closed, or the queue holds `queue_size` events), a `refused` event is
+        recorded, the staged operations stay staged for a later push, and
+        `False` is returned. push never waits, and may be called from any
+        thread, a node or a callback included.
+
+        The processing of one event is a push of Reed 2, unchanged: the
+        staged operations are applied in staging order, then every pending
+        change is driven to quiescence in supersteps (issues #31, #34;
+        docs/refactor/architectural_invariants.md #18, #19, #34-#37):
+
         1. Every `FlowNode` with pending freshness seeds a `PropagationPlan`
            (`reed.execution.propagation`), which also marks as *affected*
            every node downstream of a seed.
@@ -544,37 +840,330 @@ class Session:
         3. At the barrier that closes the superstep, the workers' outputs are
            committed together, in registration order and then fan-out order
            (#36, #37); only then are provenance events emitted, downstream
-           arrivals recorded and `on_output` callbacks run. If any worker
-           raises, or returns a value that is not of its declared output
-           type (`TypeError`), nothing from that superstep is committed, the
-           node memories it touched are restored, and the exception
-           propagates. Earlier supersteps of the same `push()` stay
-           committed.
-        4. A node runs at most once per `push()` (#34): an arrival at a node
-           that already ran this `push()` is recorded and takes effect in the
-           next `push()`. Along a feedback loop this is an implicit unit
-           delay.
-        5. Calls from different threads are serialized; a call from inside a
-           running `push()` on the same thread raises `RuntimeError` (#38).
-
-        Returns `None`, strictly (invariant #32); `snapshot()` reads the
-        resulting state.
+           arrivals recorded and notifications queued. If any worker raises,
+           or returns a value that is not of its declared output type
+           (`TypeError`), nothing from that superstep is committed, the node
+           memories it touched are restored, the node is recorded as failed
+           with its error, and the propagation ends. Earlier supersteps of
+           the same event stay committed. The error never leaves the thread
+           of Reed: it is reported by events, and the queue goes on (I-11).
+        4. A node runs at most once per event (#34): an arrival at a node
+           that already ran is recorded and takes effect in the next event.
+           Along a feedback loop this is an implicit unit delay.
         """
-        if self._push_owner == threading.get_ident():
-            raise RuntimeError(
-                "Session.push() was called while another push() of the same "
-                "Session is in progress (for example, from an on_output "
-                "callback). Feed the value instead; the next push() "
-                "propagates it."
+        with self._pending_lock:
+            types = frozenset(domain_type for domain_type, _ in self._pending)
+            policies = {t: self._flow.input_policy(t) for t in types}
+            reason = None
+            if self._closed:
+                reason = "closed"
+            else:
+                for domain_type, policy in policies.items():
+                    if policy is InputPolicy.REJECT_WHILE_RUNNING and self._busy(domain_type):
+                        reason = "busy"
+                        break
+            mergeable = bool(types) and all(
+                policy is InputPolicy.LATEST_WINS for policy in policies.values()
             )
-        with self._push_lock:
-            self._push_owner = threading.get_ident()
-            try:
-                self._apply_pending()
-                self._run_plan(self._propagation_plan())
-            finally:
-                self._push_owner = None
-        return None
+            tail = self._events[-1] if self._events else None
+            merge = (
+                reason is None
+                and mergeable
+                and isinstance(tail, _InputEvent)
+                and tail.mergeable
+                and tail.types == types
+            )
+            if reason is None and not merge and self._queued_inputs >= self._queue_size:
+                reason = "queue full"
+            if reason is not None:
+                names = ", ".join(sorted(f"{t.__module__}.{t.__qualname__}" for t in types))
+                self._record_session_trace("refused", None, detail=f"{reason}: {names}")
+                return False
+            operations, self._pending = self._pending, {}
+            self._submission_counter += 1
+            submission = self._submission_counter
+            self._record_session_trace("submitted", submission)
+            if merge:
+                # I-5: merged with the push of the same types still waiting
+                # at the end of the queue; the last operation on a key wins,
+                # as in feed. The waiting submission is not processed on its
+                # own: its intermediate state is never computed nor notified.
+                merged_operations = dict(tail.operations)
+                for key, operation in operations.items():
+                    merged_operations.pop(key, None)
+                    merged_operations[key] = operation
+                self._events[-1] = _InputEvent(
+                    submission, merged_operations, types, mergeable=True, cancellable=True
+                )
+                self._record_session_trace(
+                    "merged", tail.submission, detail=f"merged into submission {submission}"
+                )
+                self._post_state_change(
+                    StateChange(
+                        kind="dropped",
+                        submission=tail.submission,
+                        detail=f"merged into submission {submission}",
+                    )
+                )
+            else:
+                cancellable = all(
+                    policy is not InputPolicy.PRESERVE_ALL for policy in policies.values()
+                )
+                self._events.append(
+                    _InputEvent(submission, operations, types, mergeable, cancellable)
+                )
+                self._queued_inputs += 1
+            schedule = not self._drain_scheduled
+            self._drain_scheduled = True
+        self._check_admissions()
+        if schedule:
+            self._schedule_drain()
+        return True
+
+    # ------------------------------------------------------------------
+    # Reed 3, stage 3: admission
+    # ------------------------------------------------------------------
+
+    def _chain_of(self, domain_type: type) -> tuple:
+        """The nodes potentially affected by `domain_type`: its consumers and everything downstream."""
+        if self._chains_size != len(self._flow.flow_nodes):
+            self._chains = {}
+            self._chains_size = len(self._flow.flow_nodes)
+        chain = self._chains.get(domain_type)
+        if chain is None:
+            graph = self._flow.dependency_graph
+            order: list = []
+            seen: set = set()
+            frontier = list(graph.ordered_consumers_of(domain_type))
+            while frontier:
+                node = frontier.pop(0)
+                if node in seen:
+                    continue
+                seen.add(node)
+                order.append(node)
+                frontier.extend(graph.ordered_consumers_of(node.produced_artifact.domain_type))
+            chain = self._chains[domain_type] = tuple(order)
+        return chain
+
+    def _running_in_chain(self, domain_type: type) -> tuple:
+        """The nodes of the chain with a task started and not yet processed."""
+        return tuple(
+            node for node in self._chain_of(domain_type) if self._unfinished.get(node, 0) > 0
+        )
+
+    def _busy(self, domain_type: type) -> bool:
+        """
+        Whether the chain of `domain_type` is busy, for REJECT_WHILE_RUNNING:
+        a task of a node of the chain runs, or a push of the type waits in
+        the queue or is being processed. Called under `_pending_lock`.
+        """
+        if self._running_in_chain(domain_type):
+            return True
+        if domain_type in self._processing_types:
+            return True
+        return any(
+            isinstance(event, _InputEvent) and domain_type in event.types
+            for event in self._events
+        )
+
+    def _admission(self, domain_type: type) -> PushAdmission:
+        """What a push of `domain_type` alone would meet now. Called under `_pending_lock`."""
+        policy = self._flow.input_policy(domain_type)
+        affected = self._chain_of(domain_type)
+        running = self._running_in_chain(domain_type)
+        reason = None
+        if self._closed:
+            reason = "closed"
+        elif policy is InputPolicy.REJECT_WHILE_RUNNING and self._busy(domain_type):
+            reason = "busy"
+        else:
+            tail = self._events[-1] if self._events else None
+            would_merge = (
+                policy is InputPolicy.LATEST_WINS
+                and isinstance(tail, _InputEvent)
+                and tail.mergeable
+                and tail.types == frozenset({domain_type})
+            )
+            if not would_merge and self._queued_inputs >= self._queue_size:
+                reason = "queue full"
+        return PushAdmission(
+            domain_type=domain_type,
+            policy=policy,
+            affected=tuple(node.definition.function for node in affected),
+            running=tuple(node.definition.function for node in running),
+            admitted=reason is None,
+            reason=reason,
+        )
+
+    def artifact_state(
+        self, domain_type: type, instance: "InstanceKey | None" = None
+    ) -> ArtifactState:
+        """
+        The state of the artifact `domain_type` (of `instance`, the
+        singleton by default): committed, current, pending, its revision
+        and the revisions of the inputs it used (Reed 3; the contract,
+        Section 8; I-15). Read from any thread; a picture of the moment,
+        possibly taken while a propagation runs.
+        """
+        key = instance if instance is not None else InstanceKey.singleton()
+        record = self._repository.get_artifact_record(domain_type, instance=key)
+        producer = self._flow.dependency_graph.producer_of(domain_type)
+        with self._pending_lock:
+            pending = producer is not None and self._unfinished_keys.get((producer, key), 0) > 0
+        if record is None:
+            return ArtifactState(domain_type, committed=False, current=False, pending=pending)
+        dependencies = dict(record.dependencies)
+        dependency_instances = dict(record.provenance.dependency_instances)
+        current = True
+        for dependency, version in dependencies.items():
+            source = self._repository.get_artifact_record(
+                dependency, instance=dependency_instances.get(dependency, InstanceKey.singleton())
+            )
+            if source is None or source.version != version:
+                current = False
+                break
+        return ArtifactState(
+            domain_type,
+            committed=True,
+            current=current,
+            pending=pending,
+            revision=record.version.number,
+            inputs={dependency: version.number for dependency, version in dependencies.items()},
+        )
+
+    def can_push(self, domain_type: type) -> PushAdmission:
+        """
+        Describe what a push of `domain_type` would meet now (Reed 3; the
+        contract, Section 3; I-14): the nodes potentially affected, those
+        running, the policy of the type and whether it would be admitted.
+        Advisory: the state may change before the push; the decision that
+        counts is the one taken by `push()`.
+        """
+        with self._pending_lock:
+            return self._admission(domain_type)
+
+    def _check_admissions(self) -> None:
+        """
+        Report every change of admission of a type with a declared policy
+        (an event of kind "admission"; advisory, I-14).
+        """
+        policies = self._flow.input_policies
+        if not policies:
+            return
+        # Checks run from the thread of Reed and from the threads that push;
+        # one at a time, so that the reported sequence follows the state.
+        with self._admission_lock:
+            self._report_admissions(policies)
+
+    def _report_admissions(self, policies: "dict[type, InputPolicy]") -> None:
+        with self._pending_lock:
+            current = {t: self._admission(t).admitted for t in policies}
+        for domain_type, admitted in current.items():
+            if self._admissions.get(domain_type, True) is admitted:
+                continue
+            self._admissions[domain_type] = admitted
+            self._post_state_change(
+                StateChange(
+                    kind="admission",
+                    submission=self._current_submission,
+                    domain_type=domain_type,
+                    admitted=admitted,
+                )
+            )
+
+    def _schedule_drain(self) -> None:
+        try:
+            self._reed_thread.call_soon(functools.partial(_drain_session, weakref.ref(self)))
+        except RuntimeError:  # the loop was closed by close(); the event was dropped
+            pass
+
+    def _drain(self) -> None:
+        """
+        The consumer (I-1, I-2): take one event from the queue and process
+        it, on the thread of Reed. Runs as a callback of the loop and
+        reschedules itself while events remain, so that the loop can run
+        other work between two events.
+        """
+        with self._pending_lock:
+            if self._closed or not self._events:
+                self._drain_scheduled = False
+                return
+            event = self._events.popleft()
+            if isinstance(event, _InputEvent):
+                self._processing_types = event.types
+                self._queued_inputs -= 1
+        if isinstance(event, _ResultEvent):
+            self._process_result(event)
+        else:
+            self._process(event)
+        with self._pending_lock:
+            self._processing_types = frozenset()
+            more = bool(self._events) and not self._closed
+            if not more:
+                self._drain_scheduled = False
+        self._check_admissions()
+        if more:
+            self._reed_thread.loop.call_soon(functools.partial(_drain_session, weakref.ref(self)))
+        else:
+            self._announce_quiescence_if_idle()
+
+    def _process(self, event: "_InputEvent") -> None:
+        """One propagation for one input event; never raises (I-11)."""
+        self._current_submission = event.submission
+        self._current_cancellable = event.cancellable
+        self._hold_notifications()
+        try:
+            self._apply_operations(event.operations)
+            self._run_plan(self._propagation_plan())
+        except BaseException as exc:  # noqa: BLE001 -- reported by events; the consumer survives
+            if exc is not self._reported_error:
+                self._record_session_trace("failed", event.submission)
+                self._post_state_change(
+                    StateChange(kind="error", submission=event.submission, error=exc)
+                )
+        finally:
+            self._reported_error = None
+            self._current_cancellable = True
+            self._last_processed = max(self._last_processed, event.submission)
+            self._after_propagation()
+
+    def _after_propagation(self) -> None:
+        """
+        Publish the state of the completed propagation (I-6), then hand its
+        notifications to the dispatcher, in the order they were produced
+        (I-7, I-8). A callback therefore finds in `snapshot()` at least the
+        state that the propagation notifying it committed.
+        """
+        self._published = Snapshot.from_repository(self._repository)
+        held, self._held_notifications = self._held_notifications, []
+        self._holding_notifications = False
+        for callback, argument in held:
+            self._dispatcher.post(callback, argument)
+
+    def _hold_notifications(self) -> None:
+        """Start a propagation: its notifications wait for its snapshot."""
+        self._holding_notifications = True
+
+    def _notify(self, callback: "Callable[[Any], object]", argument: object) -> None:
+        """
+        Queue one notification. During a propagation, on the thread of Reed,
+        it is held until the snapshot of that propagation is published;
+        otherwise (a push from another thread, closing) it goes to the
+        dispatcher at once.
+        """
+        if self._holding_notifications and self._reed_thread.is_current:
+            self._held_notifications.append((callback, argument))
+        else:
+            self._dispatcher.post(callback, argument)
+
+    def _announce_quiescence_if_idle(self) -> None:
+        """Announce quiescence if the queue is empty and no node is running (I-11)."""
+        with self._pending_lock:
+            if self._events or self._closed or self._tasks_running:
+                return
+        submission = self._last_processed
+        self._record_session_trace("quiescent", submission)
+        self._post_state_change(StateChange(kind="quiescent", submission=submission))
 
     def _propagation_plan(self) -> "PropagationPlan[FlowNode]":
         """Seed a plan with every node that has pending freshness."""
@@ -609,40 +1198,20 @@ class Session:
 
     def snapshot(self) -> Snapshot:
         """
-        The full current state of this `Session`'s repository, as plain
-        domain values (Slice 22G;
-        docs/refactor/session_snapshot_decision.md section 5 "`push()` and
-        `snapshot()`"; architectural_invariants.md #33).
+        The state committed by the last completed propagation, as plain
+        domain values (Slice 22G; Reed 3, I-6).
 
-        Reads every domain type currently committed in `self.repository` at
-        the moment this method is called -- not scoped to whatever the most
-        recent `push()` touched -- and returns an immutable `Snapshot`
-        exposing plain domain values only, never `ArtifactRecord`
-        (`reed/execution/snapshot.py`'s own docstring covers why and how).
-        There is no automatic history: each call builds a fresh `Snapshot`
-        reflecting repository state at that moment, and a later commit into
-        the repository never changes a `Snapshot` already returned.
-        `self.repository` remains the lower-level escape hatch it is today
-        ("latest known value of X, whenever committed"); `snapshot()`
-        answers "what does the repository look like right now."
+        At the end of every propagation the thread of Reed builds an
+        immutable `Snapshot` of the whole repository -- not only what that
+        propagation touched -- and publishes it by replacing one reference.
+        `snapshot()` returns that reference, from any thread: never a state
+        in the middle of a propagation, and possibly not yet including an
+        event already submitted. Staged values are never in it. A later
+        propagation never changes a `Snapshot` already returned.
+        `self.repository` remains the lower-level escape hatch, read without
+        that guarantee.
         """
-        return Snapshot.from_repository(self._repository)
-
-    def invoke(self, value: object) -> Snapshot:
-        """
-        Convenience, single-input round trip (Slice 22G;
-        docs/refactor/session_snapshot_decision.md section 8 "Target public
-        API reference").
-
-        Equivalent to calling `feed(value)`, then `push()`, then
-        `snapshot()`, and returning that `Snapshot` -- for the common case
-        of feeding exactly one value and immediately wanting the resulting
-        state back, without a caller needing to sequence the three calls
-        itself.
-        """
-        self.feed(value)
-        self.push()
-        return self.snapshot()
+        return self._published
 
     def remove_instance(self, domain_type: type, instance: "InstanceKey") -> bool:
         """
@@ -722,6 +1291,12 @@ class Session:
                     self._fresh_since_last_firing.setdefault(flow_node, {}).setdefault(
                         InstanceKey.singleton(), set()
                     ).add(domain_type)
+
+        # Correction F2: a consumer blocked for this instance is not any more,
+        # once its pending inputs of this type are gone.
+        for flow_node, key in [k for k in self._blocked if k[1] == instance]:
+            if not any(self._fresh_since_last_firing.get(flow_node, {}).get(key, ())):
+                self._set_blocked(flow_node, key, None)
 
         return removed
 
@@ -1104,6 +1679,15 @@ class Session:
         """Coverage and `TriggerPolicy` eligibility for one (node, instance)."""
         if not self._is_fully_covered(flow_node, instance=instance):
             return False
+        if flow_node.require_current:
+            # Reed 3, S19 and correction F2: the consumer requires current
+            # inputs; while one is blocked its freshness is kept, and it
+            # fires once the chain above it settles.
+            reason = self._input_blocked(flow_node, instance)
+            if reason is not None:
+                self._set_blocked(flow_node, instance, reason)
+                return False
+            self._set_blocked(flow_node, instance, None)
         # Freshness only ever holds TRIGGERING-role types (`_record_input`),
         # so any fresh type is a valid "arrived" type for the policy check.
         fresh = self._effective_fresh_types(flow_node, instance=instance)
@@ -1130,10 +1714,36 @@ class Session:
         # ("failed firing -> no committed memory transition and no committed
         # output", NodeSession.commit).
         checkpoints: list[tuple[NodeSession, InstanceKey, object]] = []
+        current: "FlowNode | None" = None
+        current_instance: "InstanceKey | None" = None
         try:
             for flow_node in flow_nodes:
                 for instance in self._candidate_instances(flow_node):
                     if not self._is_ready_worker(flow_node, instance):
+                        continue
+                    current = flow_node
+                    current_instance = instance
+                    if flow_node.is_async:
+                        # Reed 3, S11: an async def node is started as a task
+                        # at the barrier, with the values of this moment.
+                        identity = self._begin_node_execution(flow_node, instance=instance)
+                        call_kwargs = self._build_call_kwargs(flow_node, identity, instance=instance)
+                        used = self._used_provenance_events(flow_node, identity, instance=instance)
+                        dependencies, dependency_instances = self._input_revisions(
+                            flow_node, instance
+                        )
+                        staged.append(
+                            _TaskStart(
+                                flow_node,
+                                instance,
+                                identity,
+                                call_kwargs,
+                                tuple(used),
+                                depth,
+                                dependencies,
+                                dependency_instances,
+                            )
+                        )
                         continue
                     if flow_node.context is not None:
                         node_session = self.node_session(flow_node.definition.function)
@@ -1147,9 +1757,19 @@ class Session:
                             flow_node, call_kwargs, identity, depth=depth, instance=instance
                         )
                     )
-        except BaseException:
+        except BaseException as exc:
             for node_session, instance, checkpoint in reversed(checkpoints):
                 node_session._restore_memory(instance, checkpoint)
+            # Reed 3: the failing node is recorded as failed with its error;
+            # the siblings that ran in this superstep had their results
+            # rolled back with it, so their calls count as cancelled.
+            if current is not None:
+                self._last_outcome[(current, current_instance)] = NodeState.FAILED
+                self._report_failure(current, exc)
+                for firing in staged:
+                    if isinstance(firing, _StagedFiring) and firing.flow_node is not current:
+                        self._last_outcome[(firing.flow_node, firing.instance)] = NodeState.CANCELLED
+                        self._set_node_state(firing.flow_node, NodeState.CANCELLED)
             raise
         return staged
 
@@ -1176,7 +1796,9 @@ class Session:
         """
         node_session = self.node_session(flow_node.definition.function)
         used_events = self._used_provenance_events(flow_node, identity, instance=instance)
+        dependencies, dependency_instances = self._input_revisions(flow_node, instance)
         self._record_trace_event("node_started", identity)
+        self._set_node_state(flow_node, NodeState.RUNNING)
         self._safe_presenter_call(self._presenter.on_node_started, identity, depth=depth)
         firing_lock = node_session.firing_lock
         start_time = time.monotonic()
@@ -1200,6 +1822,8 @@ class Session:
             if firing_lock is not None:
                 firing_lock.release()
         duration = time.monotonic() - start_time
+        if duration > self._slow_firing_limit:
+            self._report_slow_firing(flow_node, duration)
         self._record_trace_event("node_finished", identity)
         self._safe_presenter_call(
             self._presenter.on_node_finished, identity, depth=depth, duration=duration
@@ -1210,6 +1834,8 @@ class Session:
             identity=identity,
             value=result,
             used_events=tuple(used_events),
+            dependencies=dependencies,
+            dependency_instances=dependency_instances,
         )
 
     def _commit_superstep(self, staged: "list[_StagedFiring]") -> None:
@@ -1218,12 +1844,23 @@ class Session:
         workers consumed, then notify observers and record the new values at
         their consumers (issue #31; invariants #21, #36, #37).
         """
+        starts = [item for item in staged if isinstance(item, _TaskStart)]
+        firings = [item for item in staged if isinstance(item, _StagedFiring)]
         committed: list[tuple[_StagedFiring, ArtifactRecord]] = []
-        for firing in staged:
+        for firing in firings:
             node_session = self.node_session(firing.flow_node.definition.function)
-            record = node_session.wrap(firing.value, instance=firing.instance)
+            record = node_session.wrap(
+                firing.value,
+                instance=firing.instance,
+                dependencies=firing.dependencies,
+                dependency_instances=firing.dependency_instances,
+            )
             node_session.commit(record, instance=firing.instance)
             committed.append((firing, record))
+            self._last_outcome[(firing.flow_node, firing.instance)] = NodeState.RETURNED
+            self._set_node_state(
+                firing.flow_node, NodeState.RETURNED, revision=record.version.number
+            )
 
         singleton_key = InstanceKey.singleton()
         for firing in staged:
@@ -1243,7 +1880,368 @@ class Session:
             domain_type = type(record.value)
             for consumer in graph.ordered_consumers_of(domain_type):
                 self._record_input(consumer, domain_type, record.value, instance=firing.instance)
-            self._dispatch_on_output(firing.flow_node, record.value)
+            self._notify_commit(record.value, producer=firing.flow_node)
+
+        for start in starts:
+            self._start_task(start)
+
+    # ------------------------------------------------------------------
+    # Reed 3, stage 2: tasks of async def nodes
+    # ------------------------------------------------------------------
+
+    def _start_task(self, start: _TaskStart) -> None:
+        """
+        Start the task of one firing of an async def node on the loop of
+        Reed (S11). The propagation goes on without it; its end comes back
+        as a `_ResultEvent`. A newer firing overtakes the older tasks of the
+        same node and instance: they are cancelled locally and their results
+        dropped (I-9), when both firings come from inputs declared latest
+        wins.
+        """
+        key = (start.flow_node, start.instance)
+        number = self._firing_numbers.get(key, 0) + 1
+        self._firing_numbers[key] = number
+        self._next_to_commit.setdefault(key, 1)
+        open_firings = self._open_firings.setdefault(key, {})
+        for older in open_firings.values():
+            if older.overtaken or not (older.cancellable and self._current_cancellable):
+                continue
+            older.overtaken = True
+            self._record_session_trace("cancelled", older.submission, start.flow_node.node_id)
+            if older.task is not None and not older.task.done():
+                older.task.cancel()
+        firing = _Firing(
+            flow_node=start.flow_node,
+            instance=start.instance,
+            number=number,
+            identity=start.identity,
+            used_events=start.used_events,
+            submission=self._current_submission,
+            cancellable=self._current_cancellable,
+            depth=start.depth,
+            start_time=time.monotonic(),
+            dependencies=start.dependencies,
+            dependency_instances=start.dependency_instances,
+        )
+        open_firings[number] = firing
+        self._record_trace_event("node_started", start.identity)
+        self._safe_presenter_call(
+            self._presenter.on_node_started, start.identity, depth=start.depth
+        )
+        with self._pending_lock:
+            self._running_tasks[start.flow_node] = self._running_tasks.get(start.flow_node, 0) + 1
+            self._unfinished[start.flow_node] = self._unfinished.get(start.flow_node, 0) + 1
+            self._unfinished_keys[key] = self._unfinished_keys.get(key, 0) + 1
+            self._tasks_running += 1
+        firing.task = self._reed_thread.loop.create_task(
+            _run_task(start), name=f"reed-task-{start.flow_node.node_id}-{number}"
+        )
+        firing.task.add_done_callback(
+            functools.partial(_task_done, weakref.ref(self), firing)
+        )
+        self._refresh_node_states()
+
+    def _on_task_done(self, firing: _Firing, task: "asyncio.Task") -> None:
+        """Turn the end of a task into an event of the queue (I-3)."""
+        duration = time.monotonic() - firing.start_time
+        if task.cancelled():
+            event = _ResultEvent(firing, "cancelled", duration=duration)
+        elif task.exception() is not None:
+            event = _ResultEvent(firing, "failed", error=task.exception(), duration=duration)
+        else:
+            value = task.result()
+            try:
+                _check_output_type(firing.flow_node, value)
+            except TypeError as exc:
+                event = _ResultEvent(firing, "failed", error=exc, duration=duration)
+            else:
+                event = _ResultEvent(firing, "value", value=value, duration=duration)
+        # The task stops counting as running and its result enters the queue
+        # in one step, so that no push sees the chain idle before the result
+        # is queued.
+        with self._pending_lock:
+            self._running_tasks[firing.flow_node] -= 1
+            self._tasks_running -= 1
+            closed = self._closed
+            if not closed:
+                self._events.append(event)
+                schedule = not self._drain_scheduled
+                self._drain_scheduled = True
+        if closed:
+            # close() cancelled the task: nothing reaches the session (I-12).
+            self._current_submission = firing.submission
+            self._record_session_trace("cancelled", firing.submission, firing.flow_node.node_id)
+            self._set_node_state(firing.flow_node, NodeState.CANCELLED)
+            return
+        if schedule:
+            self._schedule_drain()
+
+    def _process_result(self, event: _ResultEvent) -> None:
+        """
+        One propagation for the end of a task; never raises (I-11). Results
+        of one node and instance are committed in the order of the firings
+        (I-20): a result whose turn has not come is held until the firings
+        before it end, and an overtaken one is dropped (I-9).
+        """
+        firing = event.firing
+        key = (firing.flow_node, firing.instance)
+        self._current_submission = event.submission
+        self._current_cancellable = firing.cancellable
+        self._hold_notifications()
+        try:
+            self._held_results.setdefault(key, {})[firing.number] = event
+            held = self._held_results[key]
+            while self._next_to_commit[key] in held:
+                ready = held.pop(self._next_to_commit[key])
+                self._next_to_commit[key] += 1
+                self._open_firings[key].pop(ready.firing.number, None)
+                with self._pending_lock:
+                    self._unfinished[ready.firing.flow_node] -= 1
+                    self._unfinished_keys[key] -= 1
+                self._current_submission = ready.submission
+                self._finish_firing(ready)
+            self._refresh_node_states()
+            self._run_plan(self._propagation_plan())
+        except BaseException as exc:  # noqa: BLE001 -- reported by events; the consumer survives
+            if exc is not self._reported_error:
+                self._record_session_trace("failed", event.submission)
+                self._post_state_change(
+                    StateChange(kind="error", submission=event.submission, error=exc)
+                )
+        finally:
+            self._reported_error = None
+            self._current_cancellable = True
+            self._last_processed = max(self._last_processed, event.submission or 0)
+            self._after_propagation()
+
+    def _finish_firing(self, event: _ResultEvent) -> None:
+        """Commit, fail, cancel or drop one ended firing, in its turn."""
+        firing = event.firing
+        flow_node = firing.flow_node
+        key = (flow_node, firing.instance)
+        self._last_outcome[key] = (
+            NodeState.CANCELLED
+            if firing.overtaken or event.outcome == "cancelled"
+            else NodeState.FAILED
+            if event.outcome == "failed"
+            else NodeState.RETURNED
+        )
+        if firing.overtaken:
+            if event.outcome == "value":
+                self._record_session_trace("dropped", firing.submission, flow_node.node_id)
+                self._post_state_change(
+                    StateChange(
+                        kind="dropped",
+                        submission=firing.submission,
+                        node=flow_node.definition.function,
+                        detail="overtaken",
+                    )
+                )
+            self._set_node_state(flow_node, NodeState.CANCELLED)
+            return
+        if event.outcome == "failed":
+            self._safe_presenter_call(
+                self._presenter.on_node_error, firing.identity, event.error, duration=event.duration
+            )
+            self._record_session_trace("failed", firing.submission, flow_node.node_id)
+            self._set_node_state(flow_node, NodeState.FAILED, error=event.error)
+            return
+        if event.outcome == "cancelled":
+            self._record_session_trace("cancelled", firing.submission, flow_node.node_id)
+            self._set_node_state(flow_node, NodeState.CANCELLED)
+            return
+        node_session = self.node_session(flow_node.definition.function)
+        record = node_session.wrap(
+            event.value,
+            instance=firing.instance,
+            dependencies=firing.dependencies,
+            dependency_instances=firing.dependency_instances,
+        )
+        node_session.commit(record, instance=firing.instance)
+        self._set_node_state(flow_node, NodeState.RETURNED, revision=record.version.number)
+        self._record_trace_event("node_finished", firing.identity)
+        self._safe_presenter_call(
+            self._presenter.on_node_finished,
+            firing.identity,
+            depth=firing.depth,
+            duration=event.duration,
+        )
+        if self._provenance_store is not None:
+            for used in firing.used_events:
+                self._provenance_store.append(used)
+        self._emit_generated_provenance_event(record, firing.identity, instance=firing.instance)
+        domain_type = type(record.value)
+        for consumer in self._flow.dependency_graph.ordered_consumers_of(domain_type):
+            self._record_input(consumer, domain_type, record.value, instance=firing.instance)
+        self._notify_commit(record.value, producer=flow_node)
+
+    def _ancestors_of(self, flow_node: "FlowNode") -> frozenset:
+        """The nodes upstream of `flow_node`, transitively (for WAITING)."""
+        if self._ancestors_size != len(self._flow.flow_nodes):
+            self._ancestors = {}
+            self._ancestors_size = len(self._flow.flow_nodes)
+        cached = self._ancestors.get(flow_node)
+        if cached is None:
+            seen: set = set()
+            frontier = list(self._input_producers(flow_node))
+            while frontier:
+                node = frontier.pop()
+                if node in seen:
+                    continue
+                seen.add(node)
+                frontier.extend(self._input_producers(node))
+            cached = self._ancestors[flow_node] = frozenset(seen)
+        return cached
+
+    def _input_blocked(self, flow_node: "FlowNode", instance: InstanceKey) -> "str | None":
+        """
+        Why `flow_node`, which requires current inputs, may not fire for
+        `instance` now, or None (correction F2, the rule recommended on
+        2026-11-28).
+
+        Each input it reads -- the instance it resolves to, or every instance
+        of a Collective input -- is followed up its chain through the
+        revisions its record keeps (`dependencies`, `dependency_instances`,
+        S17). An input blocks if, anywhere on that chain, the producer has a
+        call started and not yet processed for that instance ("input
+        pending"), or its last call for that instance did not commit a value,
+        having failed or been cancelled ("input not current"). A producer
+        that simply did not fire (its own trigger policy declined) does not
+        block. The node's own type, read as a Sampled self-input, is a unit
+        delay and is not followed.
+        """
+        singleton = InstanceKey.singleton()
+        own_type = flow_node.produced_artifact.domain_type
+        seen: set = set()
+        for descriptor in flow_node.consumed_artifacts:
+            domain_type = descriptor.domain_type
+            if domain_type is own_type:
+                continue
+            producer = self._flow.dependency_graph.producer_of(domain_type)
+            if descriptor.is_collective:
+                # Every instance committed, and every instance whose first
+                # value is still being produced.
+                keys = list(self._repository.get_all_artifact_records(domain_type).keys())
+                with self._pending_lock:
+                    keys += [
+                        key
+                        for (node, key), count in self._unfinished_keys.items()
+                        if node is producer and count > 0 and key not in keys
+                    ]
+            elif (
+                instance != singleton
+                and self._repository.get_artifact_record(domain_type, instance=instance) is None
+            ):
+                # Not yet committed for this instance: it may come for this
+                # instance, or be read from the singleton (broadcast).
+                keys = [instance, singleton]
+            else:
+                keys = [instance]
+            for key in keys:
+                reason = self._chain_blocked(domain_type, key, seen)
+                if reason is not None:
+                    return reason
+        return None
+
+    def _chain_blocked(self, domain_type: type, instance: InstanceKey, seen: set) -> "str | None":
+        if (domain_type, instance) in seen:
+            return None
+        seen.add((domain_type, instance))
+        producer = self._flow.dependency_graph.producer_of(domain_type)
+        if producer is not None:
+            with self._pending_lock:
+                pending = self._unfinished_keys.get((producer, instance), 0) > 0
+            if pending:
+                return "input pending"
+            if self._last_outcome.get((producer, instance)) in (
+                NodeState.FAILED,
+                NodeState.CANCELLED,
+            ):
+                return "input not current"
+        record = self._repository.get_artifact_record(domain_type, instance=instance)
+        if record is None:
+            return None
+        singleton = InstanceKey.singleton()
+        for dependency in record.dependencies:
+            if dependency is domain_type:
+                continue
+            reason = self._chain_blocked(
+                dependency,
+                record.provenance.dependency_instances.get(dependency, singleton),
+                seen,
+            )
+            if reason is not None:
+                return reason
+        return None
+
+    def _set_blocked(
+        self, flow_node: "FlowNode", instance: InstanceKey, reason: "str | None"
+    ) -> None:
+        """Record whether a consumer is blocked for `instance`; report the change."""
+        key = (flow_node, instance)
+        if reason is None:
+            if self._blocked.pop(key, None) is not None:
+                self._report_state(flow_node)
+            return
+        if self._blocked.get(key) != reason:
+            self._blocked[key] = reason
+            self._report_state(flow_node)
+
+    def _blocked_reason(self, flow_node: "FlowNode") -> "str | None":
+        for (node, _), reason in self._blocked.items():
+            if node is flow_node:
+                return reason
+        return None
+
+    def _displayed_state(self, flow_node: "FlowNode") -> NodeState:
+        if self._running_tasks.get(flow_node, 0) > 0:
+            return NodeState.RUNNING
+        if self._tasks_running and any(
+            self._running_tasks.get(ancestor, 0) > 0 for ancestor in self._ancestors_of(flow_node)
+        ):
+            return NodeState.WAITING
+        if self._blocked and self._blocked_reason(flow_node) is not None:
+            return NodeState.WAITING
+        record = self._node_records.get(flow_node)
+        return record.state if record is not None else NodeState.IDLE
+
+    def _refresh_node_states(self) -> None:
+        """Report every node whose displayed state changed (RUNNING, WAITING)."""
+        for flow_node in self._flow.flow_nodes:
+            self._report_state(flow_node)
+
+    def _report_state(self, flow_node: "FlowNode", error: "BaseException | None" = None) -> None:
+        state = self._displayed_state(flow_node)
+        detail = None
+        if state is NodeState.WAITING:
+            detail = self._blocked_reason(flow_node) or "upstream task running"
+        previous = self._displayed.get(flow_node, (NodeState.IDLE, None))
+        if previous == (state, detail) and error is None:
+            return
+        self._displayed[flow_node] = (state, detail)
+        self._post_state_change(
+            StateChange(
+                kind="node",
+                submission=self._current_submission,
+                node=flow_node.definition.function,
+                state=state,
+                error=error,
+                detail=detail,
+            )
+        )
+
+    async def _cancel_tasks(self) -> None:
+        """Cancel every running task and wait until none is left (I-12)."""
+        tasks = [
+            firing.task
+            for by_number in self._open_firings.values()
+            for firing in by_number.values()
+            if firing.task is not None and not firing.task.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @staticmethod
     def _artifact_id(domain_type: type) -> str:
@@ -1281,6 +2279,34 @@ class Session:
         """
         key = instance if instance is not None else InstanceKey.singleton()
         return repr(key.key)
+
+    def _input_revisions(
+        self, flow_node: "FlowNode", instance: "InstanceKey"
+    ) -> "tuple[dict[type, ArtifactVersion], dict[type, InstanceKey]]":
+        """
+        The revisions of the inputs a firing uses, read when it starts (Reed
+        3, S17): for each non-collective consumed type, the version of the
+        record it reads (its own instance first, else the singleton, as
+        `_used_provenance_events` resolves it) and that instance.
+        """
+        singleton_key = InstanceKey.singleton()
+        dependencies: dict[type, ArtifactVersion] = {}
+        dependency_instances: dict[type, InstanceKey] = {}
+        for descriptor in flow_node.consumed_artifacts:
+            if descriptor.is_collective:
+                continue
+            resolved = instance
+            record = self._repository.get_artifact_record(descriptor.domain_type, instance=instance)
+            if record is None and instance != singleton_key:
+                resolved = singleton_key
+                record = self._repository.get_artifact_record(
+                    descriptor.domain_type, instance=singleton_key
+                )
+            if record is None:
+                continue
+            dependencies[descriptor.domain_type] = record.version
+            dependency_instances[descriptor.domain_type] = resolved
+        return dependencies, dependency_instances
 
     def _used_provenance_events(
         self,
@@ -1443,71 +2469,204 @@ class Session:
                 node_execution_id=identity.node_execution_id,
                 execution_seq=identity.execution_seq,
                 timestamp=time.time(),
+                submission=self._current_submission,
             )
         )
 
-    def _dispatch_on_output(self, flow_node: "FlowNode", domain_value: object) -> None:
-        """
-        Invoke `flow_node`'s declared `on_output` callback with
-        `domain_value`, strictly after `NodeSession.commit(...)` has
-        already succeeded (Slice 2F; architectural_invariants.md #21,
-        #22, #23).
-
-        A synchronous `on_output` is invoked inline, inside a
-        try/except; any raised exception is caught and appended to
-        `self.callback_failures` rather than propagating out of
-        `push()` or being silently swallowed. An async
-        `on_output` (detected via `inspect.iscoroutinefunction`) is
-        not awaited here -- calling it only produces a coroutine
-        object, which is queued onto `self._pending_callback_coroutines`
-        for `.wait_for_callbacks()` to drain. Either way, nothing here
-        can undo or affect the already-committed `ArtifactRecord` or
-        repository state -- this method only observes a commit that
-        has already happened.
-        """
-        on_output = flow_node.on_output
-        if on_output is None:
-            return
-
-        if inspect.iscoroutinefunction(on_output):
-            self._pending_callback_coroutines.append(on_output(domain_value))
-            return
-
-        try:
-            on_output(domain_value)
-        except BaseException as exc:  # noqa: BLE001 -- isolate any callback failure
-            self.callback_failures.append(exc)
-
-    def wait_for_callbacks(self) -> None:
-        """
-        Drain every pending async `on_output` coroutine queued by
-        `._dispatch_on_output(...)` to completion (Slice 2F).
-
-        Uses `asyncio.run` over an internal `asyncio.gather` as a
-        bounded, synchronous driver -- not an always-on background
-        event loop or thread pool (non-goals.md, "Execution
-        Infrastructure Exposure"): once this method returns, nothing
-        it started keeps running. Each pending coroutine's exception,
-        if any, is isolated into `self.callback_failures` the same
-        way a synchronous callback's exception is -- it never
-        propagates out of this method and never affects any
-        already-committed `ArtifactRecord` or repository state.
-        """
-        if not self._pending_callback_coroutines:
-            return
-
-        pending, self._pending_callback_coroutines = (
-            self._pending_callback_coroutines,
-            [],
+    def _record_session_trace(
+        self,
+        event_type: TraceEventType,
+        submission: "int | None",
+        node_id: str = "",
+        *,
+        detail: "str | None" = None,
+    ) -> None:
+        """Record one event of the session itself in the trace (Reed 3, I-18)."""
+        self._trace.record(
+            TraceEvent(
+                event_type=event_type,
+                execution_id=self._execution_id,
+                flow_id=self.flow_id,
+                node_id=node_id,
+                node_execution_id="",
+                execution_seq=0,
+                timestamp=time.time(),
+                submission=submission,
+                detail=detail,
+            )
         )
 
-        async def _drain() -> None:
-            results = await asyncio.gather(*pending, return_exceptions=True)
-            for result in results:
-                if isinstance(result, BaseException):
-                    self.callback_failures.append(result)
+    # ------------------------------------------------------------------
+    # Reed 3: states of nodes and their subscribers
+    # ------------------------------------------------------------------
 
-        asyncio.run(_drain())
+    def on_state_change(self, fn: "Callable[[StateChange], object]") -> None:
+        """
+        Subscribe `fn` to the changes of state of this session (Reed 3; the
+        contract, Section 3; I-7, I-8, I-11).
+
+        `fn(change)` receives a `StateChange` for every transition of the
+        state of a node, every drop, every error that no node can be held
+        for, and every announcement of quiescence made after the
+        subscription, in the order in which the thread of Reed produced
+        them. Calls are made by the dispatcher of notifications, one at a
+        time, outside the path of propagation; an exception raised by `fn`
+        is appended to `callback_failures`. `fn` may call feed and push.
+        """
+        with self._subscribe_lock:
+            self._state_subscribers = (*self._state_subscribers, fn)
+
+    def state(self, node: Callable) -> NodeRecord:
+        """
+        The record of `node` in this session: its state, the revision of
+        its last committed value and the error of its last call, if it
+        failed (Reed 3; the contract, Section 8). Immutable; consistent with
+        some completed transition.
+        """
+        flow_node = self._find_flow_node(node)
+        record = self._node_records.get(flow_node)
+        state = self._displayed_state(flow_node)
+        if record is None:
+            return NodeRecord(node=node, state=state)
+        if record.state is not state:
+            return NodeRecord(
+                node=record.node,
+                state=state,
+                revision=record.revision,
+                error=record.error,
+                submission=record.submission,
+            )
+        return record
+
+    def _post_state_change(self, change: StateChange) -> None:
+        for subscriber in self._state_subscribers:
+            self._notify(subscriber, change)
+
+    def _set_node_state(
+        self,
+        flow_node: "FlowNode",
+        state: NodeState,
+        *,
+        revision: "int | None" = None,
+        error: "BaseException | None" = None,
+    ) -> None:
+        """Record a transition of `flow_node`; report it if the state changed."""
+        previous = self._node_records.get(flow_node)
+        if revision is None and previous is not None:
+            revision = previous.revision
+        record = NodeRecord(
+            node=flow_node.definition.function,
+            state=state,
+            revision=revision,
+            error=error,
+            submission=self._current_submission,
+        )
+        self._node_records[flow_node] = record
+        self._report_state(flow_node, error)
+
+    def _report_slow_firing(self, flow_node: "FlowNode", duration: float) -> None:
+        """Report a def node above the limit of the session (I-10); never interrupts it."""
+        self._record_session_trace("slow", self._current_submission, flow_node.node_id)
+        _logger.warning(
+            "Reed: the def node %s took %.1f ms, above the limit of %.1f ms of "
+            "its session (a slow firing delays every event behind it; move long "
+            "work to an async def node).",
+            flow_node.node_id,
+            duration * 1000,
+            self._slow_firing_limit * 1000,
+        )
+
+    def _report_failure(self, flow_node: "FlowNode", exc: BaseException) -> None:
+        """Record `flow_node` as failed with `exc` and report it (I-11, I-16)."""
+        self._reported_error = exc
+        self._record_session_trace("failed", self._current_submission, flow_node.node_id)
+        self._set_node_state(flow_node, NodeState.FAILED, error=exc)
+
+    def on_change(self, domain_type: type, fn: "Callable[[Any], object]") -> None:
+        """
+        Subscribe `fn` to the commits of `domain_type` (Reed 3; the contract,
+        Section 3; I-7, I-8).
+
+        `fn(value)` is called once for each commit of `domain_type` made
+        after the subscription -- an external value applied by a push or a
+        value returned by its producer, of any instance -- in the order of
+        the commits, with the domain value. Calls are made by the dispatcher
+        of notifications, one at a time, outside the path of propagation: a
+        slow `fn` delays only the notifications after it, never the queue
+        of events. An `async def` `fn` is run to its end before the next
+        notification. An exception raised by `fn` is appended to
+        `callback_failures` and delivery goes on. `fn` may call feed and
+        push: that only submits new events.
+        """
+        with self._subscribe_lock:
+            current = self._change_subscribers.get(domain_type, ())
+            self._change_subscribers = {
+                **self._change_subscribers,
+                domain_type: (*current, fn),
+            }
+
+    def _notify_commit(self, value: object, *, producer: "FlowNode | None" = None) -> None:
+        """
+        Queue the notifications of one commit, strictly after it (Slice 2F;
+        architectural_invariants.md #21-#23; Reed 3, I-7, I-8): first the
+        `on_output` declared with the producer of the type, then every
+        subscriber of `on_change` for the type, in the order of subscription.
+        Nothing here runs a callback: the dispatcher does, on its own thread,
+        so nothing a callback does can affect the commit or delay the queue.
+
+        For an external value (`producer=None`), the `on_output` of the
+        declared producer of the type, if any, is notified as well, as in
+        Reed 2.
+        """
+        domain_type = type(value)
+        if producer is None:
+            producer = self._flow.dependency_graph.producer_of(domain_type)
+        if producer is not None and producer.on_output is not None:
+            self._notify(producer.on_output, value)
+        for subscriber in self._change_subscribers.get(domain_type, ()):
+            self._notify(subscriber, value)
+
+    def __enter__(self) -> "Session":
+        """A session is a context manager: `with flow.session() as session:` (correction F3)."""
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        """Close the session; an exception raised in the block is not suppressed."""
+        self.close()
+
+    def close(self) -> None:
+        """
+        Stop the session (Reed 3; the contract, Section 10, I-12).
+
+        From then on push returns False. The events still in the queue are
+        dropped (each drop is recorded and reported); the propagation in
+        progress, if any, ends; whatever is still on the loop of Reed is
+        cancelled and awaited, so that nothing of the session keeps running;
+        the notifications already queued are delivered. Idempotent. Returns
+        once the threads of the session have ended.
+        """
+        with self._pending_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._finalizer.detach()
+            dropped = list(self._events)
+            self._events.clear()
+            self._queued_inputs = 0
+        for event in dropped:
+            self._record_session_trace("dropped", event.submission)
+            self._post_state_change(
+                StateChange(kind="dropped", submission=event.submission, detail="closed")
+            )
+        if not self._reed_thread.is_current and self._reed_thread.thread.is_alive():
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._cancel_tasks(), self._reed_thread.loop
+                ).result(10)
+            except RuntimeError:  # the loop is already closed
+                pass
+        self._reed_thread.stop()
+        self._dispatcher.stop()
 
     def _find_flow_node(self, node: Callable) -> FlowNode:
         for flow_node in self._flow.flow_nodes:

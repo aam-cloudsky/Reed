@@ -24,6 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -108,7 +109,7 @@ def test_ctx_record_with_typed_instrument_discovers_it_dynamically():
     session = flow.session()
 
     session.feed(Measurement(10))
-    session.push()
+    push_and_settle(session)
 
     recordings = session.node_session(track).recordings
     assert len(recordings) == 2
@@ -136,7 +137,7 @@ def test_ctx_record_rejects_a_plain_string_name():
 
     with pytest.raises(TypeError):
         session.feed(Measurement(1))
-        session.push()
+        push_and_settle(session)
 
 
 def test_ctx_record_rejects_an_instrument_instance_not_the_class():
@@ -160,7 +161,7 @@ def test_ctx_record_rejects_an_instrument_instance_not_the_class():
 
     with pytest.raises(TypeError):
         session.feed(Measurement(1))
-        session.push()
+        push_and_settle(session)
 
 
 def test_recording_value_must_be_scalar():
@@ -184,7 +185,7 @@ def test_recording_value_must_be_scalar():
 
     with pytest.raises(TypeError):
         session.feed(Measurement(1))
-        session.push()
+        push_and_settle(session)
 
 
 def test_ctx_record_without_recorder_raises():
@@ -222,7 +223,7 @@ def test_recording_kind_matches_the_instrument_definition():
     flow.add(track)
     session = flow.session()
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     recordings = session.node_session(track).recordings
     assert recordings[0].kind == "counter"

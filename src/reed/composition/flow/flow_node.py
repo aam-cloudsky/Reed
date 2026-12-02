@@ -57,6 +57,8 @@ Explicitly out of scope (this slice and 1E):
 
 from __future__ import annotations
 
+import inspect
+
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -79,6 +81,16 @@ class FlowNode:
     definition: DomainNodeDefinition
     trigger_policy: TriggerPolicy = TriggerPolicy.ALL_INPUTS_CHANGED
     on_output: Callable[[Any], object] | None = None
+    # Reed 3, stage 3: the time limit of a task of an async def node, in
+    # seconds; None for no limit. When it passes, the task is cancelled and
+    # the node fails with TimeoutError.
+    timeout: float | None = None
+    # Reed 3, stage 4: the policy of a consumer. False (the default): the
+    # node fires with the last committed values of its inputs, even if no
+    # longer current. True: it does not fire while, up the chain of one of
+    # its inputs, a call is in progress or the last call did not commit (the
+    # rule of the correction F2), so it fires with current, consistent inputs.
+    require_current: bool = False
     # Milestone O2 originally added a declared-Instruments field here
     # (`instruments: tuple[Instrument, ...] = ()`, populated by
     # `flow.add(node, instruments=[...])`). Milestone O7, Slice O7i
@@ -88,6 +100,11 @@ class FlowNode:
     # value)`, never prospectively declared by the Flow -- see that
     # module's docstring. `FlowNode` no longer carries any
     # Instrument-related field at all.
+
+    @property
+    def is_async(self) -> bool:
+        """Whether the node is an `async def` function, run as a task (Reed 3)."""
+        return inspect.iscoroutinefunction(self.definition.function)
 
     @property
     def consumed_artifacts(self) -> tuple[ArtifactDescriptor, ...]:

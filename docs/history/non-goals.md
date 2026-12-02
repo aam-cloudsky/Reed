@@ -77,6 +77,8 @@ Do not expose internal execution machinery through the public node API merely be
 
 In particular, do not add trace IDs, execution IDs, transport primitives, repository internals, or synchronization internals to `NodeContext` unless separately specified by an architectural decision.
 
+Reed 3 gives every session a thread of its own running an asyncio event loop, and a dispatcher of notifications with its own thread (the decision of the asynchronous engine; docs/refactor/architectural_invariants.md, I-1 to I-20). This replaces the earlier reading of this section that Reed must not keep an always-on loop of its own. The rule above still holds for that machinery: the loop, the queue and the tasks are not exposed through `NodeContext` or any other public object; the application reaches a session only through `feed`, `push`, `snapshot`, the subscriptions, `state` and `close`.
+
 ## Multiple Registrations of the Same Node Definition
 
 Do not introduce arbitrary multiple registrations of the same `NodeDefinition` within a `Flow` until node participation identity semantics are explicitly designed.

@@ -37,6 +37,7 @@ class Estimate:
 
 
 from reed.observability.instrument import Instrument, InstrumentKind
+from support.settle import push_and_settle
 
 
 class Speed(Instrument[int]):
@@ -72,7 +73,7 @@ def test_export_trace_to_spans_translates_started_finished_pairs():
     flow.add(produce)
     session = flow.session()
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     tracer, exporter = _make_tracer()
 
@@ -122,7 +123,7 @@ def test_export_recording_to_metric_gauge():
     flow.add(track)
     session = flow.session()
     session.feed(Measurement(7))
-    session.push()
+    push_and_settle(session)
 
     recording = session.node_session(track).recordings[0]
 
@@ -185,7 +186,7 @@ def test_export_recording_to_metric_counter():
     flow.add(track)
     session = flow.session()
     session.feed(Measurement(1))
-    session.push()
+    push_and_settle(session)
 
     recording = session.node_session(track).recordings[0]
     meter, reader = _make_meter()

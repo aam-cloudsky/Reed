@@ -145,9 +145,14 @@ def test_flow_node_has_no_dedicated_identity_field():
     # (Milestone O1, Slice O1c) remains a computed @property, not a
     # stored field, for the same reason. This assertion's actual
     # invariant -- no user-supplied identity field -- is unchanged.
+    # Reed 3 adds `timeout` (the time limit of an async def node) and
+    # `require_current` (the policy of a consumer), not identity fields
+    # either.
     field_names = {field for field in FlowNode.__dataclass_fields__}
     assert field_names == {
         "definition",
         "trigger_policy",
         "on_output",
+        "timeout",
+        "require_current",
     }

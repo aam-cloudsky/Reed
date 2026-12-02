@@ -19,6 +19,7 @@ change did not alter behavior.
 """
 
 from __future__ import annotations
+from support.settle import push_and_settle
 
 
 class Measurement:
@@ -48,7 +49,9 @@ def test_on_output_still_runs_after_commit_and_receives_domain_value():
     flow.add(estimate, on_output=on_output)
     session = flow.session()
 
-    snapshot = session.invoke(Measurement(9))
+    session.feed(Measurement(9))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[Estimate]
 
     assert isinstance(result, Estimate)
@@ -70,7 +73,9 @@ def test_publish_with_no_on_output_declared_still_commits_normally():
     flow.add(estimate)
     session = flow.session()
 
-    snapshot = session.invoke(Measurement(3))
+    session.feed(Measurement(3))
+    push_and_settle(session)
+    snapshot = session.snapshot()
     result = snapshot[Estimate]
 
     assert isinstance(result, Estimate)
@@ -78,11 +83,11 @@ def test_publish_with_no_on_output_declared_still_commits_normally():
     assert session.callback_failures == []
 
 
-def test_async_on_output_still_dispatches_via_wait_for_callbacks():
+def test_async_on_output_still_dispatches():
     """Runtime-behavior-preservation: same shape as Slice 2F's async
-    dispatch test -- an async on_output is still only driven by an
-    explicit `wait_for_callbacks()` call, unaffected by the typing
-    change."""
+    dispatch test -- an async on_output is run to its end by the
+    dispatcher (Reed 3; it was driven by `wait_for_callbacks()` in Reed 2),
+    unaffected by the typing change."""
     from reed import Flow
 
     observed: list[int] = []
@@ -98,10 +103,7 @@ def test_async_on_output_still_dispatches_via_wait_for_callbacks():
     session = flow.session()
 
     session.feed(Measurement(6))
-    session.push()
-    assert observed == []
-
-    session.wait_for_callbacks()
+    push_and_settle(session)
 
     assert observed == [6]
     assert session.callback_failures == []
@@ -130,7 +132,7 @@ def test_flow_add_accepts_a_domain_typed_callback_with_a_different_domain_type()
     session = flow.session()
 
     session.feed(Measurement(5))
-    session.push()
+    push_and_settle(session)
 
     assert len(observed) == 1
     assert observed[0].value == 10
