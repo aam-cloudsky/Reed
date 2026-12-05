@@ -201,3 +201,13 @@ assets/design system/.thumbnail
 # (never authoritative; see .claude/skills/reed-refactor/SKILL.md)
 .claude/reed-refactor/*
 !.claude/reed-refactor/.gitkeep
+
+# Operating system junk
+__MACOSX/
+Thumbs.db
+desktop.ini
+# Agent files live at the root of the workspace, not in the repository
+/AGENTS.md
+/CLAUDE.md
+CLAUDE.local.md
+.claude/
